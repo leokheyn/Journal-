@@ -113,6 +113,9 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
 .desk { background: var(--desk); border-radius: 10px; padding: 20px; overflow-x: auto; }
 .pages { display: flex; flex-direction: column; align-items: center; gap: 20px; width: max-content; margin: 0 auto; }
 @media (max-width: 640px) { .pages { zoom: 0.62; } }
+body.capturing .pages { zoom: 1; }
+body.capturing .page.cut { outline: none; }
+.cutline { position: absolute; inset: 0; border: 0.3mm dashed #9aa0ad; pointer-events: none; }
 .hint { margin: 0; font-size: 13px; color: var(--muted); }
 .savebar { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 .saved { font-size: 13px; color: var(--muted); flex: 1 1 100%; }
@@ -158,6 +161,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
 .fig img { height: 100%; object-fit: cover; }
 .fig.whole, .fig.whole img { height: auto; }
 .fig .ph {
+  width: 100%; box-sizing: border-box;
   border: 0.35mm solid var(--ink); display: grid; place-items: center; text-align: center;
   padding: 2mm; font-size: 4.4mm; line-height: 1.15; height: 100%;
 }
@@ -257,7 +261,9 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
 
       <div class="actions">
         <button class="btn primary" id="print" type="button">Print pages</button>
+        <button class="btn" id="pdf" type="button">Save as PDF</button>
       </div>
+      <p class="hint" id="pdf-msg" role="status" hidden></p>
       <p class="hint" id="frame-hint" hidden>Printing is turned off in this preview. To print, download <code>journal-pages.html</code> from your Journal- repo and open it in Chrome, Safari or Edge.</p>
     </section>
 
@@ -269,6 +275,8 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
   </main>
 </div>
 
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
 <script>
 (() => {
   const $ = id => document.getElementById(id);
@@ -826,7 +834,67 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
     msg.textContent = `Made ${r.entries.length} ${r.entries.length === 1 ? "entry" : "entries"} from ${r.kept} ${r.kept === 1 ? "day" : "days"}${st.after ? " after " + st.after : ""}.` + (skipped > 0 ? ` ${skipped} day${skipped > 1 ? "s" : ""} had no paragraphs and were left out.` : "");
     buildEntries(); render();
   };
-  $("print").onclick = () => window.print();
+  // ---------- PDF ----------
+  // Home Screen apps on iPhone ignore window.print(), so there the pages become a PDF for the share sheet.
+  const standalone = navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
+  async function buildPdf(progress) {
+    const { jsPDF } = window.jspdf;
+    const pages = [...document.querySelectorAll("#pages .page")];
+    const doc = new jsPDF({ orientation: st.twoUp ? "landscape" : "portrait", unit: "mm", format: "letter" });
+    const W = st.twoUp ? 279.4 : 215.9, H = st.twoUp ? 215.9 : 279.4, gap = 12, per = st.twoUp ? 2 : 1;
+    // the capture can't draw the CSS dot grid or a dashed outline, so swap in a dot tile and a dashed border
+    const tile = document.createElement("canvas");
+    tile.width = tile.height = 100;
+    const tc = tile.getContext("2d");
+    tc.fillStyle = "#a9adb5"; tc.beginPath(); tc.arc(50, 50, 4.6, 0, 2 * Math.PI); tc.fill();
+    const css = document.createElement("style");
+    css.textContent = `body.capturing .page.dots { background-image: url(${tile.toDataURL()}); background-size: 5mm 5mm; background-position: -2.5mm -2.5mm; }`;
+    document.head.appendChild(css);
+    const cuts = st.cut ? pages.map(pg => pg.appendChild(Object.assign(document.createElement("div"), { className: "cutline" }))) : [];
+    document.body.classList.add("capturing");
+    try {
+      for (let i = 0; i < pages.length; i++) {
+        progress(`Making your PDF… page ${i + 1} of ${pages.length}`);
+        const cv = await html2canvas(pages[i], { scale: 2.5, backgroundColor: "#fdfdfb", useCORS: true, logging: false });
+        const slot = i % per;
+        if (i && !slot) doc.addPage();
+        const row = Math.min(per, pages.length - (i - slot));
+        const x = (W - (row * st.pw + (row - 1) * gap)) / 2 + slot * (st.pw + gap);
+        doc.addImage(cv.toDataURL("image/jpeg", 0.9), "JPEG", x, (H - st.ph) / 2, st.pw, st.ph);
+      }
+    } finally { document.body.classList.remove("capturing"); css.remove(); cuts.forEach(c => c.remove()); }
+    const first = (st.entries[0] && st.entries[0].tag || "journal").split(" - ").slice(0, 2).join("-");
+    return new File([doc.output("blob")], `Journal-pages-${first.replace(/[^\w-]+/g, "")}.pdf`, { type: "application/pdf" });
+  }
+  // Building takes a moment; the share sheet then needs a fresh tap, so the button turns into "Open PDF".
+  let readyPdf = null;
+  async function pdfFlow(btn) {
+    const msg = $("pdf-msg");
+    if (readyPdf) {
+      const file = readyPdf;
+      readyPdf = null; btn.textContent = btn.dataset.label;
+      try {
+        if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: file.name }); msg.hidden = true; return; }
+      } catch (e) { if (e.name === "AbortError") { msg.hidden = true; return; } }
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(file); a.download = file.name;
+      document.body.appendChild(a); a.click(); a.remove();
+      msg.textContent = `Saved ${file.name}. Open it and print at 100% scale.`;
+      return;
+    }
+    btn.dataset.label = btn.dataset.label || btn.textContent;
+    btn.disabled = true; msg.hidden = false;
+    try {
+      readyPdf = await buildPdf(t => { msg.textContent = t; });
+      btn.textContent = "Open PDF";
+      msg.textContent = "Ready. Tap Open PDF, then choose Print (set scale to 100%) or Save to Files.";
+    } catch (e) {
+      msg.textContent = "Couldn't make the PDF. Check your connection and try again.";
+    }
+    btn.disabled = false;
+  }
+  $("print").onclick = e => standalone ? pdfFlow(e.currentTarget) : window.print();
+  $("pdf").onclick = e => pdfFlow(e.currentTarget);
   $("save-now").onclick = () => saveNow("Saved");
   $("backup").onclick = () => {
     // photos go in the backup too, so a restore on another device has them
@@ -852,7 +920,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
   };
   let framed = true;
   try { framed = window.self !== window.top; } catch (e) {}
-  if (framed) { $("print").hidden = true; $("frame-hint").hidden = false; }
+  if (framed) { $("print").hidden = true; $("pdf").hidden = true; $("frame-hint").hidden = false; }
 
   syncInputs(); swatchRow(); buildEntries(); render(); wireMarkers(document);
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(render);
