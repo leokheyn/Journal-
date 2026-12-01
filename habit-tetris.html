@@ -240,9 +240,11 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
 
       <div class="actions">
         <button class="btn primary" id="print" type="button">Print</button>
+        <button class="btn" id="pdf" type="button">Save as PDF</button>
         <button class="btn" id="shuffle" type="button">Shuffle layout</button>
         <button class="btn" id="resetColors" type="button">Reset colors</button>
       </div>
+      <p class="hint" id="pdf-msg" role="status" hidden></p>
       <p class="hint" id="frame-hint" hidden>Printing is turned off in this preview. To print, download <code>habit-tetris.html</code> from your Journal- repo and open it in Chrome, Safari or Edge.</p>
     </section>
 
@@ -257,6 +259,7 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
   </main>
 </div>
 
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 <script>
 (() => {
   // Legend shapes as drawn in the journal (x right, y down). Order = habit order.
@@ -877,7 +880,87 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
   $("shuffle").addEventListener("click", () => { st.seed = (st.seed % 100000) + 1 + Math.floor(Math.random() * 1000); update(); });
   $("resetColors").addEventListener("click", () => { applyPalette(); update(); });
   $("clear").addEventListener("click", () => { st.habits.forEach(h => { h.count = 0; }); st.example = false; buildHabits(); update(); });
-  $("print").addEventListener("click", () => window.print());
+  // ---------- PDF ----------
+  // Home Screen apps on iPhone ignore window.print(), so there the spread is turned into a PDF
+  // and handed to the share sheet, which has Print, Save to Files and AirDrop.
+  const standalone = navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
+  let fontCss = null;
+  async function embeddedFonts() {
+    if (fontCss) return fontCss;
+    const link = document.querySelector('link[href^="https://fonts.googleapis.com/css2"]');
+    let css = await (await fetch(link.href)).text();
+    const urls = [...new Set(css.match(/https:\/\/fonts\.gstatic\.com\/[^)'"]+/g) || [])];
+    for (const u of urls) {
+      const buf = new Uint8Array(await (await fetch(u)).arrayBuffer());
+      let bin = "";
+      for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+      css = css.split(u).join(`data:font/woff2;base64,${btoa(bin)}`);
+    }
+    return (fontCss = css);
+  }
+  async function svgToPng(svg, fonts) {
+    const wMm = parseFloat(svg.getAttribute("width")), hMm = parseFloat(svg.getAttribute("height"));
+    const scale = 300 / 25.4; // 300 dpi
+    const w = Math.round(wMm * scale), h = Math.round(hMm * scale);
+    const clone = svg.cloneNode(true);
+    clone.setAttribute("width", w); clone.setAttribute("height", h);
+    const style = document.createElementNS("http://www.w3.org/2000/svg", "style");
+    style.textContent = fonts;
+    clone.insertBefore(style, clone.firstChild);
+    const url = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(new XMLSerializer().serializeToString(clone));
+    const img = new Image();
+    await new Promise((ok, bad) => { img.onload = ok; img.onerror = bad; img.src = url; });
+    await new Promise(r => setTimeout(r, 150)); // let the embedded fonts settle
+    const cv = document.createElement("canvas");
+    cv.width = w; cv.height = h;
+    const ctx = cv.getContext("2d");
+    ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(img, 0, 0, w, h);
+    return { data: cv.toDataURL("image/jpeg", 0.92), wMm, hMm };
+  }
+  async function buildPdf() {
+    const fonts = await embeddedFonts().catch(() => "");
+    const svgs = [st.bingoOn && $("bingo-svg"), $("board-svg")].filter(Boolean);
+    const parts = [];
+    for (const svg of svgs) parts.push(await svgToPng(svg, fonts));
+    const { jsPDF } = window.jspdf;
+    const doc = new jsPDF({ orientation: "landscape", unit: "mm", format: "letter" });
+    const gap = 12, W = 279.4, H = 215.9;
+    const total = parts.reduce((a, p) => a + p.wMm, 0) + gap * (parts.length - 1);
+    let x = (W - total) / 2;
+    for (const p of parts) { doc.addImage(p.data, "JPEG", x, (H - p.hMm) / 2, p.wMm, p.hMm); x += p.wMm + gap; }
+    const name = `${(st.title || MONTHS[st.month]).replace(/[^\w-]+/g, "-")}-habit-tracker.pdf`;
+    return new File([doc.output("blob")], name, { type: "application/pdf" });
+  }
+  // The PDF takes a few seconds; the share sheet then needs a fresh tap, so the button turns into "Open PDF".
+  let readyPdf = null;
+  async function pdfFlow(btn) {
+    const msg = $("pdf-msg");
+    if (readyPdf) {
+      const file = readyPdf;
+      readyPdf = null; btn.textContent = btn.dataset.label;
+      try {
+        if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: file.name }); msg.hidden = true; return; }
+      } catch (e) { if (e.name === "AbortError") { msg.hidden = true; return; } }
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(file); a.download = file.name;
+      document.body.appendChild(a); a.click(); a.remove();
+      msg.textContent = `Saved ${file.name}. Open it and print at 100% scale.`;
+      return;
+    }
+    btn.dataset.label = btn.dataset.label || btn.textContent;
+    btn.disabled = true; msg.hidden = false; msg.textContent = "Making your PDF…";
+    try {
+      readyPdf = await buildPdf();
+      btn.textContent = "Open PDF";
+      msg.textContent = "Ready. Tap Open PDF, then choose Print (set scale to 100%) or Save to Files.";
+    } catch (e) {
+      msg.textContent = "Couldn't make the PDF. Check your connection and try again.";
+    }
+    btn.disabled = false;
+  }
+  $("print").addEventListener("click", e => standalone ? pdfFlow(e.currentTarget) : window.print());
+  $("pdf").addEventListener("click", e => pdfFlow(e.currentTarget));
   $("save-now").addEventListener("click", () => saveNow("Saved"));
   const tag = () => `${(st.title || MONTHS[st.month]).toLowerCase().replace(/\s+/g, "-")}`;
   $("backup").addEventListener("click", () => downloadJson(`habit-tetris-${tag()}.json`, { tool: "habit-tetris", saved: new Date().toISOString(), state: st }));
@@ -920,7 +1003,7 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
 
   let framed = true;
   try { framed = window.self !== window.top; } catch (e) {}
-  if (framed) { $("print").hidden = true; $("frame-hint").hidden = false; }
+  if (framed) { $("print").hidden = true; $("pdf").hidden = true; $("frame-hint").hidden = false; }
 
   syncInputs();
   buildHabits();
