@@ -286,6 +286,11 @@ body.capturing .page.cut { outline: none; }
   const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 
   // The highlighters you own, sampled from their swatch cards.
+  // Tag colors per month, by highlighter (weekday 1-4, then weekend). Loaded the first time you build pages
+  // for that month; after that your own picks stay.
+  const MONTH_TAGS = {
+    11: { names: ["Lavender", "Cyan", "Blue", "Cool Gray", "Gold"], label: "Hanukkah" }, // December
+  };
   const MARKERS = [
     ["Dark Gray", "#616161"], ["Cool Gray", "#a9aaac"], ["Brown", "#987362"], ["Fuchsia", "#b7419c"],
     ["Magenta", "#aa509e"], ["Violet", "#c4a7df"], ["Lavender", "#5747b5"], ["Pink", "#fdb9cb"],
@@ -824,6 +829,22 @@ body.capturing .page.cut { outline: none; }
   $("twoUp").onchange = e => { st.twoUp = e.target.checked; render(); };
   $("add-entry").onclick = () => { st.entries.push({ id: uid(), tag: "Date", color: st.rotation[0], text: "", images: [] }); buildEntries(); render(); };
   $("build").onclick = () => {
+    // load this month's tag colors the first time pages are built for it
+    let themed = "";
+    const after = parseAfter(st.after);
+    const first = parseNote($("note").value).find(d => !after || d.date > after);
+    if (first) {
+      const m = first.date.getMonth(), preset = MONTH_TAGS[m];
+      if (preset && st.themeMonth !== m) {
+        const hex = n => MARKERS.find(x => x[0] === n)[1];
+        st.rotation = preset.names.slice(0, 4).map(hex);
+        st.weekend = hex(preset.names[4]);
+        st.themeMonth = m;
+        syncInputs(); swatchRow();
+        document.querySelectorAll("#rot-0,#rot-1,#rot-2,#rot-3,#weekend").forEach(i => i.dispatchEvent(new Event("input")));
+        themed = ` Loaded the ${preset.label} tag colors: ${preset.names.slice(0, 4).join(", ")}, weekend ${preset.names[4]}.`;
+      }
+    }
     const r = buildFromNote();
     const msg = $("build-msg");
     msg.hidden = false;
@@ -831,7 +852,7 @@ body.capturing .page.cut { outline: none; }
     if (!r.entries.length) { msg.textContent = `Found ${r.days} days, but none after ${st.after} have paragraphs to print.`; return; }
     st.entries = r.entries; st.example = false;
     const skipped = r.kept - r.entries.reduce((n, e) => n + (/S\/Su/.test(e.tag) ? 2 : 1), 0);
-    msg.textContent = `Made ${r.entries.length} ${r.entries.length === 1 ? "entry" : "entries"} from ${r.kept} ${r.kept === 1 ? "day" : "days"}${st.after ? " after " + st.after : ""}.` + (skipped > 0 ? ` ${skipped} day${skipped > 1 ? "s" : ""} had no paragraphs and were left out.` : "");
+    msg.textContent = `Made ${r.entries.length} ${r.entries.length === 1 ? "entry" : "entries"} from ${r.kept} ${r.kept === 1 ? "day" : "days"}${st.after ? " after " + st.after : ""}.` + (skipped > 0 ? ` ${skipped} day${skipped > 1 ? "s" : ""} had no paragraphs and were left out.` : "") + themed;
     buildEntries(); render();
   };
   // ---------- PDF ----------
