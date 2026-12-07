@@ -289,7 +289,7 @@ body.capturing .page.cut { outline: none; }
   // Tag colors per month, by highlighter (weekday 1-4, then weekend). Loaded the first time you build pages
   // for that month; after that your own picks stay.
   const MONTH_TAGS = {
-    11: { names: ["Lavender", "Cyan", "Blue", "Cool Gray", "Gold"], label: "Hanukkah" }, // December
+    11: { names: ["Gold", "Cyan", "Cool Gray", "Blue", "Lavender"], label: "Hanukkah" }, // December
   };
   const MARKERS = [
     ["Dark Gray", "#616161"], ["Cool Gray", "#a9aaac"], ["Brown", "#987362"], ["Fuchsia", "#b7419c"],
@@ -835,11 +835,12 @@ body.capturing .page.cut { outline: none; }
     const first = parseNote($("note").value).find(d => !after || d.date > after);
     if (first) {
       const m = first.date.getMonth(), preset = MONTH_TAGS[m];
-      if (preset && st.themeMonth !== m) {
+      const key = `${m}:${preset ? preset.names.join(",") : ""}`;
+      if (preset && st.themeMonth !== key) {
         const hex = n => MARKERS.find(x => x[0] === n)[1];
         st.rotation = preset.names.slice(0, 4).map(hex);
         st.weekend = hex(preset.names[4]);
-        st.themeMonth = m;
+        st.themeMonth = key;
         syncInputs(); swatchRow();
         document.querySelectorAll("#rot-0,#rot-1,#rot-2,#rot-3,#weekend").forEach(i => i.dispatchEvent(new Event("input")));
         themed = ` Loaded the ${preset.label} tag colors: ${preset.names.slice(0, 4).join(", ")}, weekend ${preset.names[4]}.`;
