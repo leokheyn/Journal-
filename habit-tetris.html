@@ -230,10 +230,12 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
         <h2>Save</h2>
         <div class="savebar">
           <button class="btn primary" id="save-now" type="button">Save</button>
+          <button class="btn" id="sync-now" type="button" hidden>Sync now</button>
           <button class="btn" id="backup" type="button">Download backup</button>
           <label class="btn" for="restore-file" style="display:inline-block">Restore backup</label>
           <input type="file" id="restore-file" accept=".json,application/json" hidden>
           <p class="saved" id="saved-msg" role="status"></p>
+          <p class="saved" id="sync-msg" role="status" hidden></p>
         </div>
         <p class="note">Everything saves in this browser on this device. A backup file lets you move it to another device or keep a copy before starting a new month.</p>
       </div>
@@ -562,7 +564,7 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
     }
     s += `<rect x="${f(bx)}" y="${f(by)}" width="${f(boardW)}" height="${f(boardH)}" fill="none" stroke="#1d1d22" stroke-width="${f(c * 0.2)}"/>`;
     s += `</svg>`;
-    return { svg: s, rows };
+    return { svg: s, rows, pieces };
   }
 
   // ---------- bingo ----------
@@ -699,7 +701,7 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
           <button type="button" id="plus-${i}" aria-label="One more">+</button>
         </div>`;
       box.appendChild(row);
-      const setCount = v => { h.count = Math.max(0, Math.min(99, v | 0)); $("count-" + i).value = h.count; st.example = false; schedule(); };
+      const setCount = v => { setCounts({ [i]: Math.max(0, Math.min(99, v | 0)) }); $("count-" + i).value = h.count; };
       $("name-" + i).addEventListener("input", e => { h.name = e.target.value; schedule(); });
       $("color-" + i).addEventListener("input", e => { h.color = e.target.value; $("icon-" + i).innerHTML = miniPiece(i, h.color); schedule(); });
       $("count-" + i).addEventListener("input", e => setCount(+e.target.value));
@@ -758,6 +760,7 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
     const result = pack(counts, st.cols, st.seed);
     const out = render(st, result);
     $("print-area").innerHTML = out.svg;
+    queueLayout(out, counts);
     const svg = $("board-svg");
     const mmW = parseFloat(svg.getAttribute("width")), mmH = parseFloat(svg.getAttribute("height"));
     $("bingo-area").hidden = !st.bingoOn;
@@ -790,6 +793,140 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
     a.download = name;
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }
+
+  // ---------- sync with the counts service (shared with the iPhone widget) ----------
+  // Leave SYNC_URL empty and the page works exactly as before, on this device only.
+  const SYNC_URL = "";
+  const SYNC_KEY = "habit-tetris-sync";
+  // base[month]: counts the service last confirmed. delta[month]: changes made here that
+  // aren't confirmed yet, sent as +1/-1 so pieces logged on the widget meanwhile are kept.
+  let sync = { base: {}, delta: {} };
+  try { Object.assign(sync, JSON.parse(localStorage.getItem(SYNC_KEY) || "{}")); } catch (e) {}
+  const saveSync = () => { try { localStorage.setItem(SYNC_KEY, JSON.stringify(sync)); } catch (e) {} };
+  const layoutOnServer = {};
+
+  // "YYYY-MM" for the month shown; the year is whichever puts it closest to today
+  function monthKey(m = st.month) {
+    let y = now.getFullYear();
+    if (m - now.getMonth() > 6) y--;
+    if (now.getMonth() - m > 6) y++;
+    return `${y}-${String(m + 1).padStart(2, "0")}`;
+  }
+  function shown(month) {
+    const base = sync.base[month], d = sync.delta[month] || Array(7).fill(0);
+    if (!base) return null;
+    return base.map((c, i) => Math.max(0, c + d[i]));
+  }
+  function setSyncMsg(text) { const el = $("sync-msg"); el.hidden = !text; el.textContent = text; }
+  const clock = () => new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+
+  // Change counts on the page: {habitIndex: newCount}.
+  function setCounts(targets) {
+    st.example = false;
+    if (SYNC_URL) {
+      const month = monthKey();
+      if (!sync.base[month]) sync.base[month] = st.habits.map(h => h.count); // best guess until the service answers
+      const d = sync.delta[month] || (sync.delta[month] = Array(7).fill(0)), cur = shown(month);
+      for (const [i, t] of Object.entries(targets)) d[i] += t - cur[i];
+      saveSync();
+      clearTimeout(flushTimer); flushTimer = setTimeout(flush, 700);
+      shown(month).forEach((c, i) => { st.habits[i].count = c; });
+    } else {
+      for (const [i, t] of Object.entries(targets)) st.habits[i].count = t;
+    }
+    schedule();
+  }
+
+  // Put the shown month's counts into the steppers (except the box being typed in) and redraw.
+  function showMonth() {
+    const month = monthKey(), counts = SYNC_URL && shown(month);
+    if (counts) counts.forEach((c, i) => { st.habits[i].count = c; });
+    // a month the service hasn't answered for yet: don't show another month's counts under its name
+    else if (SYNC_URL && st.countsMonth && st.countsMonth !== month) st.habits.forEach(h => { h.count = 0; });
+    if (SYNC_URL) st.countsMonth = month;
+    st.habits.forEach((h, i) => { const el = $("count-" + i); if (el && document.activeElement !== el) el.value = h.count; });
+  }
+
+  async function api(path, body) {
+    const r = await fetch(`${SYNC_URL}/v1/${path}`, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {});
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) { const e = new Error(data.error || String(r.status)); e.status = r.status; throw e; }
+    return data;
+  }
+  function receive(doc) {
+    sync.base[doc.month] = doc.counts;
+    layoutOnServer[doc.month] = doc.layout ? JSON.stringify({ cols: doc.layout.cols, rows: doc.layout.rows, pieces: doc.layout.pieces }) : null;
+    saveSync();
+    if (doc.month === monthKey()) { showMonth(); schedule(); }
+  }
+  function syncError(e, month) {
+    if (e.status === 400) setSyncMsg(`${month} isn't shared with the widget (only last, this and next month are). Showing counts saved on this device.`);
+    else if (e.status === 429) setSyncMsg("Too many changes in a short time. They'll sync in a minute.");
+    else setSyncMsg("Offline — showing saved counts. Changes will sync when you're back online.");
+  }
+
+  // One request at a time, in order.
+  let chain = Promise.resolve(), flushTimer = 0;
+  const run = fn => (chain = chain.then(fn).catch(() => false));
+
+  async function doFlush() {
+    for (const month of Object.keys(sync.delta)) {
+      const d = sync.delta[month];
+      if (!d.some(Boolean)) { delete sync.delta[month]; continue; }
+      const ops = [];
+      d.forEach((n, habit) => {
+        for (let k = 0; k < Math.abs(n); k++) ops.push(n > 0 ? { op: "add", habit, id: `p-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}` } : { op: "remove", habit });
+      });
+      try {
+        let doc;
+        for (let k = 0; k < ops.length; k += 100) {
+          const part = ops.slice(k, k + 100);
+          doc = part.length === 1
+            ? await api(part[0].op, { month, habit: part[0].habit, id: part[0].id })
+            : await api("batch", { month, ops: part });
+          part.forEach(o => { d[o.habit] -= o.op === "add" ? 1 : -1; }); // keep changes made while this was out
+          if (!d.some(Boolean)) delete sync.delta[month];
+          receive(doc);
+        }
+        setSyncMsg(`Synced ${clock()}`);
+      } catch (e) {
+        if (e.status === 400) delete sync.delta[month]; // that month can't be shared: keep it on this device only
+        saveSync();
+        syncError(e, month);
+        return false;
+      }
+    }
+    saveSync();
+    return true;
+  }
+  async function doPull() {
+    if (!(await doFlush())) return;
+    const month = monthKey();
+    try { receive(await api(`board?month=${month}`)); setSyncMsg(`Synced ${clock()}`); }
+    catch (e) { syncError(e, month); }
+  }
+  const flush = () => SYNC_URL ? run(doFlush) : Promise.resolve();
+  const pull = () => SYNC_URL ? run(doPull) : Promise.resolve();
+
+  // The page's exact board goes to the service so the widget draws the same picture.
+  let layoutTimer = 0;
+  function queueLayout(out, counts) {
+    if (!SYNC_URL) return;
+    clearTimeout(layoutTimer);
+    layoutTimer = setTimeout(() => run(async () => {
+      const month = monthKey(), base = sync.base[month];
+      if (!base || (sync.delta[month] || []).some(Boolean) || base.some((c, i) => c !== counts[i])) return;
+      const body = { cols: st.cols, rows: out.rows, pieces: out.pieces.map(p => ({ h: p.habit, cells: p.cells.map(c => [c[0], c[1]]) })) };
+      const key = JSON.stringify(body);
+      if (layoutOnServer[month] === key) return;
+      try {
+        await api("layout", { month, counts, seed: st.seed, ...body });
+        layoutOnServer[month] = key;
+      } catch (e) {
+        if (e.status === 409) return doPull(); // the widget logged something: catch up and redraw
+      }
+    }), 1500);
   }
 
   // ---------- note parsing ----------
@@ -825,15 +962,16 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
     return { counts, days, month, unsure, unknown };
   }
 
-  $("parse").addEventListener("click", () => {
+  $("parse").addEventListener("click", async () => {
     const r = parseNote($("note").value);
     const total = r.counts.reduce((a, b) => a + b, 0);
     const msg = $("parse-msg");
     msg.hidden = false;
     if (!total) { msg.textContent = "No checklist lines found. Each habit should be on its own line starting with \"- [ ]\"."; return; }
     if (r.month >= 0 && r.month !== st.month) { st.month = r.month; st.title = ""; st.bingo.color = BINGO_COLORS[r.month]; applyPalette(); buildBingo(); }
-    st.habits.forEach((h, i) => { h.count = r.counts[i]; });
-    st.example = false;
+    // learn the month's current counts first, so the note is applied as the right number of adds/removes
+    if (SYNC_URL) await pull();
+    setCounts(Object.assign({}, r.counts));
     const dim = new Date(now.getFullYear(), st.month + 1, 0).getDate();
     let text = `Counted ${total} pieces`;
     if (r.days) text += ` over ${r.days} days`;
@@ -851,7 +989,7 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
   });
 
   // ---------- wiring ----------
-  monthSel.addEventListener("change", () => { st.month = +monthSel.value; $("title").placeholder = MONTHS[st.month]; st.bingo.color = BINGO_COLORS[st.month]; $("bingo-color").value = st.bingo.color; applyPalette(); buildBingo(); schedule(); });
+  monthSel.addEventListener("change", () => { st.month = +monthSel.value; $("title").placeholder = MONTHS[st.month]; st.bingo.color = BINGO_COLORS[st.month]; $("bingo-color").value = st.bingo.color; applyPalette(); buildBingo(); showMonth(); schedule(); pull(); });
   $("title").addEventListener("input", e => { st.title = e.target.value; schedule(); });
   const num = (id, lo, hi) => $(id).addEventListener("input", e => {
     const v = parseFloat(e.target.value);
@@ -879,7 +1017,7 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
   });
   $("shuffle").addEventListener("click", () => { st.seed = (st.seed % 100000) + 1 + Math.floor(Math.random() * 1000); update(); });
   $("resetColors").addEventListener("click", () => { applyPalette(); update(); });
-  $("clear").addEventListener("click", () => { st.habits.forEach(h => { h.count = 0; }); st.example = false; buildHabits(); update(); });
+  $("clear").addEventListener("click", () => { setCounts(Object.assign({}, Array(7).fill(0))); buildHabits(); });
   // ---------- PDF ----------
   // Home Screen apps on iPhone ignore window.print(), so there the spread is turned into a PDF
   // and handed to the share sheet, which has Print, Save to Files and AirDrop.
@@ -962,6 +1100,8 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
   $("print").addEventListener("click", e => standalone ? pdfFlow(e.currentTarget) : window.print());
   $("pdf").addEventListener("click", e => pdfFlow(e.currentTarget));
   $("save-now").addEventListener("click", () => saveNow("Saved"));
+  $("sync-now").addEventListener("click", () => { setSyncMsg("Syncing…"); pull(); });
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") pull(); });
   const tag = () => `${(st.title || MONTHS[st.month]).toLowerCase().replace(/\s+/g, "-")}`;
   $("backup").addEventListener("click", () => downloadJson(`habit-tetris-${tag()}.json`, { tool: "habit-tetris", saved: new Date().toISOString(), state: st }));
   $("restore-file").addEventListener("change", e => {
@@ -999,6 +1139,7 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
     $("next-month").textContent = "Start next month";
     msg.textContent = `Started ${MONTHS[next]} with ${carry.length} squares carried over. Add ${24 - carry.length} new ones and a free space.`;
     saveNow("Saved");
+    pull();
   });
 
   let framed = true;
@@ -1006,9 +1147,11 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
   if (framed) { $("print").hidden = true; $("pdf").hidden = true; $("frame-hint").hidden = false; }
 
   syncInputs();
+  if (SYNC_URL) { $("sync-now").hidden = false; showMonth(); }
   buildHabits();
   buildBingo();
   update();
+  pull();
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(update);
 })();
 </script>

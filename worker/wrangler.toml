@@ -1,0 +1,13 @@
+name = "habit-tetris"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+# Created with: npx wrangler kv namespace create BOARD (paste the id it prints here)
+kv_namespaces = [
+  { binding = "BOARD", id = "REPLACE_WITH_KV_ID" },
+]
+
+[vars]
+# Pages allowed to call the service from a browser ("null" = the file opened locally).
+ALLOWED_ORIGINS = "https://leokheyn.github.io,null"
