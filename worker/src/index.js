@@ -22,13 +22,13 @@ export default {
       }
       if (request.method === "POST" && url.pathname.startsWith("/v1/")) {
         const op = url.pathname.slice(4);
-        if (!["add", "remove", "batch", "seed", "layout"].includes(op)) return json({ error: "not found" }, 404, cors);
+        if (!["add", "remove", "batch", "seed", "layout", "note"].includes(op)) return json({ error: "not found" }, 404, cors);
         const body = await readJson(request);
         const month = checkMonth(body.month);
         const board = await readBoard(env, month);
         const limited = rateLimit(board, op === "layout");
         if (limited) return json({ error: limited }, 429, cors);
-        if (op === "add") applyOps(board, [{ op: "add", habit: body.habit, id: body.id }]);
+        if (op === "add") applyOps(board, [{ op: "add", habit: body.habit, id: body.id, day: body.day }]);
         else if (op === "remove") applyOps(board, [{ op: "remove", habit: body.habit }]);
         else if (op === "batch") {
           if (!Array.isArray(body.ops) || body.ops.length > MAX_BATCH) throw new HttpError(400, `ops must be a list of at most ${MAX_BATCH}`);
@@ -37,6 +37,8 @@ export default {
           const counts = checkCounts(body.counts);
           if (board.order.length) return json({ error: "month already has pieces" }, 409, cors);
           board.order = spreadOrder(counts);
+        } else if (op === "note") {
+          editPiece(board, body);
         } else if (op === "layout") {
           return await saveLayout(env, board, body, cors);
         }
@@ -123,17 +125,40 @@ function applyOps(board, ops) {
     if (!o || (o.op !== "add" && o.op !== "remove")) throw new HttpError(400, "op must be add or remove");
     const habit = checkHabit(o.habit);
     if (o.op === "add" && (typeof o.id !== "string" || !o.id || o.id.length > 64)) throw new HttpError(400, "add needs an id (1-64 characters)");
-    return { op: o.op, habit, id: o.id };
+    return { op: o.op, habit, id: o.id, day: o.op === "add" ? pieceDay(board.month, o.day) : null };
   });
   for (const o of clean) {
     if (o.op === "add") {
-      if (!board.order.some(p => p.id === o.id)) board.order.push({ h: o.habit, id: o.id });
+      if (!board.order.some(p => p.id === o.id)) board.order.push({ h: o.habit, id: o.id, d: o.day });
     } else {
       for (let i = board.order.length - 1; i >= 0; i--) {
         if (board.order[i].h === o.habit) { board.order.splice(i, 1); break; }
       }
     }
   }
+}
+
+// The day a piece was logged, "YYYY-MM-DD": the one given if it's inside the month,
+// else today in New York when today is in the month, else none.
+function pieceDay(month, day) {
+  if (day !== undefined && day !== null) {
+    if (typeof day !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(day) || day.slice(0, 7) !== month) throw new HttpError(400, "day must be a date in that month, like 2026-12-16");
+    return day;
+  }
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date());
+  return today.slice(0, 7) === month ? today : null;
+}
+
+// Change a logged piece's description (up to 80 characters) or day.
+function editPiece(board, body) {
+  const piece = board.order.find(p => p.id === body.id);
+  if (!piece) throw new HttpError(404, "no piece with that id");
+  if (body.note !== undefined) {
+    if (typeof body.note !== "string") throw new HttpError(400, "note must be text");
+    const note = body.note.trim().slice(0, 80);
+    if (note) piece.n = note; else delete piece.n;
+  }
+  if (body.day !== undefined) piece.d = pieceDay(board.month, body.day);
 }
 
 // Seeded pieces interleaved so every habit keeps pace through the month.
