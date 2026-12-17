@@ -2,13 +2,14 @@
 // habit-tetris.html page and the iPhone widget. No auth by design (the widget can't
 // hold a secret); the damage limit is +1/-1 writes only, a month window and a rate limit.
 
+import { syncLayout, assignIds } from "./packer.js";
+
 const HABITS = 7;
 const MONTH_RE = /^\d{4}-\d{2}$/;
 const PER_MINUTE = 30;
 const PER_DAY = 500;
 const MAX_BATCH = 100;
 const LAYOUTS_PER_DAY = 200;
-const MAX_LAYOUT_BYTES = 50 * 1024;
 
 export default {
   async fetch(request, env) {
@@ -18,7 +19,7 @@ export default {
     try {
       if (request.method === "GET" && url.pathname === "/v1/board") {
         const month = checkMonth(url.searchParams.get("month"));
-        return json(await withLayout(env, await readBoard(env, month)), 200, cors);
+        return json(publicBoard(await readBoard(env, month)), 200, cors);
       }
       if (request.method === "POST" && url.pathname.startsWith("/v1/")) {
         const op = url.pathname.slice(4);
@@ -40,12 +41,16 @@ export default {
         } else if (op === "note") {
           editPiece(board, body);
         } else if (op === "layout") {
-          return await saveLayout(env, board, body, cors);
+          const err = setLayout(board, body);
+          if (err) return json({ error: err }, 409, cors);
         }
         board.counts = countsOf(board.order);
+        // new pieces drop onto the stored board; removed ones come out
+        if (op !== "note" && op !== "layout") board.layout = syncLayout(board.layout || DEFAULT_LAYOUT, board.order);
+        board.layout.counts = board.counts;
         board.updated = new Date().toISOString();
-        await env.BOARD.put(`board:${month}`, JSON.stringify(board));
-        return json(await withLayout(env, board), 200, cors);
+        await saveBoard(env, month, board);
+        return json(publicBoard(board), 200, cors);
       }
       return json({ error: "not found" }, 404, cors);
     } catch (e) {
@@ -107,10 +112,35 @@ function checkCounts(c) {
   return c;
 }
 
+// Months are stored in D1 when the Worker has a DB binding: unlike KV, a read there always
+// sees the last write, so taps and edits made seconds apart can't overwrite each other.
+// Months only in KV (from before D1) are read from KV once and then saved to D1.
+let tableReady = false;
+async function db(env) {
+  if (!env.DB) return null;
+  if (!tableReady) { await env.DB.prepare("CREATE TABLE IF NOT EXISTS boards (month TEXT PRIMARY KEY, doc TEXT NOT NULL)").run(); tableReady = true; }
+  return env.DB;
+}
+
 async function readBoard(env, month) {
-  const stored = await env.BOARD.get(`board:${month}`, "json");
+  const d1 = await db(env);
+  if (d1) {
+    const row = await d1.prepare("SELECT doc FROM boards WHERE month = ?").bind(month).first();
+    if (row) return JSON.parse(row.doc);
+  }
+  const stored = env.BOARD ? await env.BOARD.get(`board:${month}`, "json") : null;
+  if (stored && !stored.layout) {
+    const old = await env.BOARD.get(`layout:${month}`, "json");
+    if (old) stored.layout = { cols: old.cols, minRows: old.rows, seed: old.seed || 1, blank: old.pieces.some(p => p.h < 0), pieces: old.pieces };
+  }
   if (stored) return stored;
   return { month, counts: Array(HABITS).fill(0), order: [], updated: null };
+}
+
+async function saveBoard(env, month, board) {
+  const d1 = await db(env);
+  if (d1) await d1.prepare("INSERT INTO boards (month, doc) VALUES (?, ?) ON CONFLICT(month) DO UPDATE SET doc = excluded.doc").bind(month, JSON.stringify(board)).run();
+  else await env.BOARD.put(`board:${month}`, JSON.stringify(board));
 }
 
 function countsOf(order) {
@@ -177,36 +207,36 @@ function spreadOrder(counts) {
   return order;
 }
 
-// What clients see: the board without the rate-limit bookkeeping, plus the page's layout.
-async function withLayout(env, board, layout) {
-  if (layout === undefined) layout = await env.BOARD.get(`layout:${board.month}`, "json");
+const DEFAULT_LAYOUT = { cols: 16, minRows: 30, seed: 1, blank: false, pieces: [] };
+
+// What clients see: the month without the rate-limit bookkeeping. layout is always current.
+function publicBoard(board) {
   const { rl, ...pub } = board;
-  return { ...pub, layout: layout || null };
+  if (!pub.layout && pub.order.length) pub.layout = { ...syncLayout(DEFAULT_LAYOUT, pub.order), counts: pub.counts };
+  return { ...pub, layout: pub.layout || null };
 }
 
-async function saveLayout(env, board, body, cors) {
+// A full board from the page (Shuffle layout, or a change of columns, rows or blank pieces).
+function setLayout(board, body) {
   const counts = checkCounts(body.counts);
-  if (counts.some((n, i) => n !== board.counts[i])) return json({ error: "layout counts don't match the stored counts" }, 409, cors);
-  const { cols, rows, seed } = body;
-  if (!Number.isInteger(cols) || cols < 4 || cols > 40 || !Number.isInteger(rows) || rows < 4 || rows > 120) throw new HttpError(400, "cols and rows must be whole numbers");
-  if (!Array.isArray(body.pieces)) throw new HttpError(400, "pieces must be a list");
-  const pieces = body.pieces.map(p => {
-    if (!p || !Number.isInteger(p.h) || p.h < -1 || p.h >= HABITS || !Array.isArray(p.cells) || p.cells.length !== 4) throw new HttpError(400, "each piece needs h and 4 cells");
+  if (counts.some((n, i) => n !== countsOf(board.order)[i])) return "layout counts don't match the stored counts";
+  const { cols, seed } = body, minRows = body.minRows ?? body.rows;
+  if (!Number.isInteger(cols) || cols < 4 || cols > 40 || !Number.isInteger(minRows) || minRows < 4 || minRows > 120) throw new HttpError(400, "cols and rows must be whole numbers");
+  if (!Array.isArray(body.pieces) || body.pieces.length > 400) throw new HttpError(400, "pieces must be a list");
+  const pieces = body.pieces.filter(p => p && p.h !== -1).map(p => {
+    if (!Number.isInteger(p.h) || p.h < 0 || p.h >= HABITS || !Array.isArray(p.cells) || p.cells.length !== 4) throw new HttpError(400, "each piece needs h and 4 cells");
     const cells = p.cells.map(c => {
-      if (!Array.isArray(c) || c.length !== 2 || !c.every(Number.isInteger) || c[0] < 0 || c[0] >= cols || c[1] < 0 || c[1] >= rows) throw new HttpError(400, "cells must be [x, y] inside the board");
+      if (!Array.isArray(c) || c.length !== 2 || !c.every(Number.isInteger) || c[0] < 0 || c[0] >= cols || c[1] < 0 || c[1] >= 200) throw new HttpError(400, "cells must be [x, y] inside the board");
       return [c[0], c[1]];
     });
     return { h: p.h, cells };
   });
-  const layout = { month: board.month, counts, cols, rows, seed: Number.isFinite(seed) ? seed : null, pieces, updated: new Date().toISOString() };
-  const text = JSON.stringify(layout);
-  if (text.length > MAX_LAYOUT_BYTES) throw new HttpError(400, "layout is too big");
-  await Promise.all([env.BOARD.put(`layout:${board.month}`, text), env.BOARD.put(`board:${board.month}`, JSON.stringify(board))]);
-  return json(await withLayout(env, board, layout), 200, cors);
+  board.layout = syncLayout({ cols, minRows, seed: Number.isInteger(seed) ? seed : 1, blank: !!body.blank, pieces: assignIds(pieces, board.order) }, board.order);
+  return null;
 }
 
 // Writes per minute and per day, counted inside the month's own document so a write
-// costs one KV put (the free tier allows 1,000 puts a day).
+// costs one database write.
 function rateLimit(board, isLayout) {
   const now = new Date().toISOString(), minute = now.slice(0, 16), day = now.slice(0, 10);
   const rl = board.rl || {};

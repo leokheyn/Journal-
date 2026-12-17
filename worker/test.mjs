@@ -36,12 +36,21 @@ check(r.status === 400, "habit 7: 400");
 r = await post("batch", { month: NEXT, ops: [{ op: "add", habit: 3, id: "b1" }, { op: "add", habit: 3, id: "b2" }, { op: "remove", habit: 2 }] });
 check(r.body.counts.join() === "0,0,0,2,0,0,0", "batch applies its ops in order");
 
-r = await post("layout", { month: NEXT, counts: [0, 0, 0, 5, 0, 0, 0], cols: 16, rows: 30, seed: 1, pieces: [] });
+r = await post("layout", { month: NEXT, counts: [0, 0, 0, 5, 0, 0, 0], cols: 16, minRows: 30, seed: 1, pieces: [] });
 check(r.status === 409, "layout with stale counts: 409");
-const pieces = [{ h: 3, cells: [[0, 0], [1, 0], [2, 0], [1, 1]] }, { h: 3, cells: [[3, 0], [4, 0], [5, 0], [4, 1]] }];
-r = await post("layout", { month: NEXT, counts: [0, 0, 0, 2, 0, 0, 0], cols: 16, rows: 30, seed: 1, pieces });
+const colored = l => l.pieces.filter(p => p.h >= 0);
 r = await get(NEXT);
-check(r.body.layout && r.body.layout.pieces.length === 2, "layout is returned with GET /v1/board");
+check(r.body.layout && colored(r.body.layout).length === 2, "every change keeps a layout with one piece per logged piece");
+const pieces = [{ h: 3, cells: [[0, 0], [1, 0], [2, 0], [1, 1]] }, { h: 3, cells: [[3, 0], [4, 0], [5, 0], [4, 1]] }];
+r = await post("layout", { month: NEXT, counts: [0, 0, 0, 2, 0, 0, 0], cols: 16, minRows: 30, seed: 7, blank: false, pieces });
+r = await get(NEXT);
+check(r.body.layout.seed === 7 && JSON.stringify(colored(r.body.layout).map(p => p.cells)) === JSON.stringify(pieces.map(p => p.cells)), "a posted layout (Shuffle) is stored as given, with its seed");
+r = await post("add", { month: NEXT, habit: 6, id: "drop-1" });
+const kept = JSON.stringify(colored(r.body.layout).slice(0, 2).map(p => p.cells)) === JSON.stringify(pieces.map(p => p.cells));
+const o = colored(r.body.layout).find(p => p.id === "drop-1");
+check(kept && o && r.body.layout.counts.join() === r.body.counts.join(), "an add with the page closed drops one piece and leaves the rest in place");
+r = await post("layout", { month: NEXT, counts: r.body.counts, cols: 16, minRows: 30, seed: 1, blank: true, pieces: colored(r.body.layout) });
+check(r.body.layout.pieces.some(p => p.h === -1), "blank filler pieces are added when blank is on");
 
 // fill this minute's write budget, then one more must be refused
 let last = 0;

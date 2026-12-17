@@ -278,16 +278,6 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 <script>
 (() => {
-  // Legend shapes as drawn in the journal (x right, y down). Order = habit order.
-  const PIECES = [
-    { key: "I", cells: [[0,0],[0,1],[0,2],[0,3]] },
-    { key: "S", cells: [[0,0],[0,1],[1,1],[1,2]] },
-    { key: "Z", cells: [[1,0],[1,1],[0,1],[0,2]] },
-    { key: "T", cells: [[0,0],[0,1],[0,2],[1,1]] },
-    { key: "J", cells: [[1,0],[1,1],[1,2],[0,2]] },
-    { key: "L", cells: [[0,0],[0,1],[0,2],[1,2]] },
-    { key: "O", cells: [[0,0],[1,0],[0,1],[1,1]] },
-  ];
   const DEFAULT_NAMES = ["Finish a book", "Sleep 6+ hrs", "Walk 8k+ steps", "Read that day", "Gym workout", "Family outing", "Watch movie"];
   const EXAMPLE_COUNTS = [2, 17, 12, 19, 9, 4, 6];
   const MONTHS = ["January","February","March","April","May","June","July","August","September","October","November","December"];
@@ -307,6 +297,18 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
     ["#735378","#887e37","#365550","#d38324","#680102","#7c484c","#deb587"],
     ["#e0a526","#8a9a5b","#801912","#1d4858","#b26024","#482c3b","#d79f86"], // Nov: book, sleep, walk = deep red, read = deep teal, gym = burnt orange, family = shopping local, movie = chunky sweaters
     ["#d4a62a","#7fb8e6","#2556b8","#b4bac4","#14294d","#2e8fa8","#f5dc6e"], // Dec: Hanukkah. Book = gold, sleep = sky blue, walk = royal blue, read = silver, gym = navy, family = deep teal-blue, movie = candlelight yellow
+  ];
+
+  // <packer> generated from worker/src/packer.js by worker/sync-packer.mjs: edit it there
+  // Legend shapes as drawn in the journal (x right, y down). Order = habit order.
+  const PIECES = [
+    { key: "I", cells: [[0,0],[0,1],[0,2],[0,3]] },
+    { key: "S", cells: [[0,0],[0,1],[1,1],[1,2]] },
+    { key: "Z", cells: [[1,0],[1,1],[0,1],[0,2]] },
+    { key: "T", cells: [[0,0],[0,1],[0,2],[1,1]] },
+    { key: "J", cells: [[1,0],[1,1],[1,2],[0,2]] },
+    { key: "L", cells: [[0,0],[0,1],[0,2],[1,2]] },
+    { key: "O", cells: [[0,0],[1,0],[0,1],[1,1]] },
   ];
 
   // ---------- geometry ----------
@@ -442,6 +444,62 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
     return best;
   }
 
+  // ---------- one piece at a time (the service and the page share this) ----------
+  // A stored layout: { cols, minRows, rows, seed, blank, pieces: [{ h, id, cells }] }, cells as
+  // [x, y] with y = 0 the bottom row. h = -1 marks a blank filler piece (no id).
+
+  // Column heights and which habit owns each square, from a layout's colored pieces.
+  function boardOf(pieces, W, rows) {
+    const heights = Array(W).fill(0), own = new Int8Array(W * (rows + 8)).fill(-1);
+    for (const p of pieces) for (const [x, y] of p.cells) {
+      heights[x] = Math.max(heights[x], y + 1);
+      if (y < rows + 8) own[y * W + x] = p.h;
+    }
+    return { heights, own };
+  }
+
+  // Where a new piece of habit t lands: the packer's own scoring, everything else stays put.
+  function dropPiece(pieces, W, rows, t) {
+    const { heights, own } = boardOf(pieces, W, Math.max(rows, ...heights0(pieces)) + 8);
+    let best = null, bestS = -Infinity;
+    for (const rot of ROTS[t]) for (let x = 0; x <= W - rot.w; x++) {
+      const r = evalMove(heights, rot, x, W);
+      const s = r.score - 2.5 * sameTouches(own, W, rot.cells, x, r.land, t);
+      if (s > bestS) { bestS = s; best = { rot, x, r }; }
+    }
+    return best.rot.cells.map(([dx, dy]) => [best.x + dx, best.r.land + dy]);
+  }
+  const heights0 = pieces => pieces.map(p => Math.max(...p.cells.map(c => c[1] + 1)));
+
+  // Give id-less colored pieces (from a full repack) the ids of logged pieces of the same habit.
+  function assignIds(pieces, order) {
+    const used = new Set(pieces.filter(p => p.id).map(p => p.id)), free = {};
+    for (const p of order) if (!used.has(p.id)) (free[p.h] = free[p.h] || []).push(p.id);
+    return pieces.filter(p => p.h >= 0).map(p => p.id ? p : { h: p.h, id: (free[p.h] || []).shift(), cells: p.cells });
+  }
+
+  // Bring a layout in line with the logged pieces: pieces no longer logged come out (leaving a
+  // gap), new ones drop in on top in the order they were logged, then blank fillers are redone.
+  function syncLayout(layout, order) {
+    const W = layout.cols, minRows = layout.minRows || layout.rows || 30;
+    const ids = new Set(order.map(p => p.id));
+    const pieces = assignIds(layout.pieces || [], order).filter(p => p.id && ids.has(p.id));
+    const have = new Set(pieces.map(p => p.id));
+    for (const p of order) {
+      if (have.has(p.id)) continue;
+      pieces.push({ h: p.h, id: p.id, cells: dropPiece(pieces, W, minRows, p.h) });
+    }
+    const rows = Math.max(minRows, 0, ...heights0(pieces));
+    let fillers = [];
+    if (layout.blank) {
+      const { heights } = boardOf(pieces, W, rows);
+      fillers = fillBlank(heights, W, rows, mulberry32((layout.seed || 1) * 31 + 7)).map(f => ({ h: -1, cells: f.cells }));
+    }
+    return { cols: W, minRows, rows, seed: layout.seed || 1, blank: !!layout.blank, pieces: pieces.concat(fillers) };
+  }
+
+  // </packer>
+
   // ---------- drawing ----------
   const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   const f = n => +n.toFixed(2);
@@ -507,11 +565,17 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
 
   function render(st, result) {
     clipId = 0;
-    const c = st.cell, W = st.cols;
-    let pieces = result.placed;
-    const colorTop = result.top;
-    const rows = Math.max(colorTop, st.rows);
-    if (st.blank) pieces = pieces.concat(fillBlank(result.heights, W, rows, mulberry32(st.seed * 31 + 7)));
+    const c = st.cell, fixed = result.fixed, W = fixed ? fixed.cols : st.cols;
+    let pieces, rows;
+    if (fixed) {
+      // the board as the service keeps it (also what the widget draws)
+      pieces = fixed.pieces.map(p => ({ habit: p.h, cells: p.cells }));
+      rows = fixed.rows;
+    } else {
+      pieces = result.placed;
+      rows = Math.max(result.top, st.rows);
+      if (st.blank) pieces = pieces.concat(fillBlank(result.heights, W, rows, mulberry32(st.seed * 31 + 7)));
+    }
 
     // Everything sits on the journal's grid: margins are whole squares so the print lines up with the dots.
     const leftCols = 1, keyCols = st.showLegend ? 6 : 1, rightCols = 1, aboveRows = st.showTitle ? 4 : 1, belowRows = 1;
@@ -771,10 +835,11 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
     const total = counts.reduce((a, b) => a + b, 0);
     $("total").textContent = `${total} pieces, ${total * 4} squares`;
     $("example-note").hidden = !st.example;
-    const result = pack(counts, st.cols, st.seed);
+    const fixed = SYNC_URL && currentLayout(counts);
+    const result = fixed ? { fixed, holes: holesIn(fixed) } : pack(counts, st.cols, st.seed);
     const out = render(st, result);
     $("print-area").innerHTML = out.svg;
-    queueLayout(out, counts);
+    window.habitTetrisBoard = out.pieces; // read by the sync tests
     const svg = $("board-svg");
     const mmW = parseFloat(svg.getAttribute("width")), mmH = parseFloat(svg.getAttribute("height"));
     $("bingo-area").hidden = !st.bingoOn;
@@ -818,7 +883,6 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
   let sync = { base: {}, delta: {} };
   try { Object.assign(sync, JSON.parse(localStorage.getItem(SYNC_KEY) || "{}")); } catch (e) {}
   const saveSync = () => { try { localStorage.setItem(SYNC_KEY, JSON.stringify(sync)); } catch (e) {} };
-  const layoutOnServer = {};
 
   // "YYYY-MM" for the month shown; the year is whichever puts it closest to today
   function monthKey(m = st.month) {
@@ -871,7 +935,13 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
   function receive(doc) {
     sync.base[doc.month] = doc.counts;
     (sync.order || (sync.order = {}))[doc.month] = doc.order;
-    layoutOnServer[doc.month] = doc.layout ? JSON.stringify({ cols: doc.layout.cols, rows: doc.layout.rows, pieces: doc.layout.pieces }) : null;
+    (sync.layout || (sync.layout = {}))[doc.month] = doc.layout;
+    const L = doc.layout;
+    if (L && L.minRows && doc.month === monthKey() && (L.cols !== st.cols || L.minRows !== st.rows || L.blank !== st.blank || L.seed !== st.seed)) {
+      // board settings live with the board, so every device draws the same thing
+      Object.assign(st, { cols: L.cols, rows: L.minRows, blank: L.blank, seed: L.seed });
+      $("cols").value = st.cols; $("rows").value = st.rows; $("blank").checked = st.blank;
+    }
     saveSync();
     if (doc.month === monthKey()) { showMonth(); schedule(); buildLog(); }
   }
@@ -969,24 +1039,47 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
   const flush = () => SYNC_URL ? run(doFlush) : Promise.resolve();
   const pull = () => SYNC_URL ? run(doPull) : Promise.resolve();
 
-  // The page's exact board goes to the service so the widget draws the same picture.
-  let layoutTimer = 0;
-  function queueLayout(out, counts) {
-    if (!SYNC_URL) return;
-    clearTimeout(layoutTimer);
-    layoutTimer = setTimeout(() => run(async () => {
-      const month = monthKey(), base = sync.base[month];
-      if (!base || (sync.delta[month] || []).some(Boolean) || base.some((c, i) => c !== counts[i])) return;
-      const body = { cols: st.cols, rows: out.rows, pieces: out.pieces.map(p => ({ h: p.habit, cells: p.cells.map(c => [c[0], c[1]]) })) };
-      const key = JSON.stringify(body);
-      if (layoutOnServer[month] === key) return;
-      try {
-        await api("layout", { month, counts, seed: st.seed, ...body });
-        layoutOnServer[month] = key;
-      } catch (e) {
-        if (e.status === 409) return doPull(); // the widget logged something: catch up and redraw
-      }
-    }), 1500);
+  // The board to draw: the service's layout plus this page's unsent changes, placed exactly
+  // the way the service will place them. null when there's no layout yet (offline, new month).
+  function currentLayout(counts) {
+    const month = monthKey(), L = (sync.layout || {})[month], order = (sync.order || {})[month];
+    if (!L || !L.minRows || !order) return null;
+    const o = order.slice(), d = sync.delta[month] || [];
+    d.forEach((n, h) => {
+      for (let k = 0; k < n; k++) o.push({ h, id: `local-${h}-${k}` });
+      for (let k = 0; k < -n; k++) { const i = o.map(p => p.h).lastIndexOf(h); if (i >= 0) o.splice(i, 1); }
+    });
+    const lay = syncLayout(L, o), have = Array(7).fill(0);
+    lay.pieces.forEach(p => { if (p.h >= 0) have[p.h]++; });
+    return have.every((n, i) => n === counts[i]) ? lay : null;
+  }
+  function holesIn(lay) {
+    const { heights } = boardOf(lay.pieces.filter(p => p.h >= 0), lay.cols, lay.rows), filled = Array(lay.cols).fill(0);
+    lay.pieces.forEach(p => { if (p.h >= 0) p.cells.forEach(([x]) => filled[x]++); });
+    return heights.reduce((a, h, x) => a + h - filled[x], 0);
+  }
+
+  // Shuffle layout, or new columns / rows / blank setting: repack the whole board here and
+  // store it, so the widget and every device show the new arrangement.
+  let repackTimer = 0;
+  function repack() {
+    if (!SYNC_URL) return update();
+    const board = month => {
+      const counts = sync.base[month], order = (sync.order || {})[month] || [];
+      const res = pack(counts, st.cols, st.seed);
+      const pieces = assignIds(res.placed.map(p => ({ h: p.habit, cells: p.cells })), order);
+      return syncLayout({ cols: st.cols, minRows: st.rows, seed: st.seed, blank: st.blank, pieces }, order);
+    };
+    const month = monthKey();
+    if (sync.base[month] && sync.order && sync.order[month]) { (sync.layout || (sync.layout = {}))[month] = board(month); update(); }
+    else update();
+    clearTimeout(repackTimer);
+    repackTimer = setTimeout(() => run(async () => {
+      if (!(await doFlush()) || !sync.base[month]) return;
+      const lay = board(month);
+      try { receive(await api("layout", { month, counts: sync.base[month], cols: lay.cols, minRows: lay.minRows, seed: lay.seed, blank: lay.blank, pieces: lay.pieces.filter(p => p.h >= 0) })); }
+      catch (e) { if (e.status === 409) await doPull(); else syncError(e, month); }
+    }), 600);
   }
 
   // ---------- note parsing ----------
@@ -1057,6 +1150,8 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
   });
   num("cols", 6, 20); num("cell", 3, 8); num("rows", 4, 60);
   for (const k of ["blank", "dots", "outline", "showTitle", "showLegend", "cut", "bingoOn", "bingoFill"]) $(k).addEventListener("change", e => { st[k] = e.target.checked; schedule(); });
+  ["cols", "rows"].forEach(id => $(id).addEventListener("input", () => { if (SYNC_URL) repack(); }));
+  $("blank").addEventListener("change", () => { if (SYNC_URL) repack(); });
   $("bingo-items").addEventListener("input", e => { st.bingo.items = e.target.value.split(/\r?\n/).map(t => t.trim()).filter(Boolean).slice(0, 24); buildBingo(); schedule(); });
   $("bingo-free").addEventListener("input", e => { st.bingo.free = e.target.value; buildBingo(); schedule(); });
   $("bingo-color").addEventListener("input", e => { st.bingo.color = e.target.value; buildBingo(); schedule(); });
@@ -1075,7 +1170,7 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
     const fallback = () => { const t = $("todo-text"); t.hidden = false; t.select(); msgBtn.textContent = "Select and copy the text below"; };
     try { navigator.clipboard.writeText(text).then(shown, fallback); } catch (e) { fallback(); }
   });
-  $("shuffle").addEventListener("click", () => { st.seed = (st.seed % 100000) + 1 + Math.floor(Math.random() * 1000); update(); });
+  $("shuffle").addEventListener("click", () => { st.seed = (st.seed % 100000) + 1 + Math.floor(Math.random() * 1000); repack(); });
   $("resetColors").addEventListener("click", () => { applyPalette(); update(); });
   $("clear").addEventListener("click", () => { setCounts(Object.assign({}, Array(7).fill(0))); buildHabits(); });
   // ---------- PDF ----------
