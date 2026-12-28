@@ -188,7 +188,11 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
         <h2>Log</h2>
         <p class="note">Every piece you add, here or on the widget, by day. Add a short note to outings, movies and books, and fix a day if you logged it late.</p>
         <div id="log"></div>
-        <div class="actions"><button class="btn" id="copy-log" type="button">Copy as note</button></div>
+        <div class="actions">
+          <button class="btn" id="copy-log" type="button">Copy as note</button>
+          <button class="btn" id="date-order" type="button">Put in date order</button>
+        </div>
+        <p class="note" id="date-order-msg" role="status" hidden></p>
         <textarea id="log-text" rows="6" readonly hidden aria-label="Log as note text"></textarea>
       </div>
 
@@ -1082,6 +1086,63 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
     }), 600);
   }
 
+  // Pieces logged late (a day earlier than something logged before them) land on top of the stack.
+  // This moves each one down to its own day and drops everything above it again, in the same order.
+  // Pieces of one habit look alike and the service doesn't keep which is which, so a stack is judged
+  // by giving each habit's pieces their days from the bottom up. A move is only made if it leaves the
+  // days less out of order, so running it twice changes nothing. Returns null if nothing moves.
+  function dateOrder(layout, order) {
+    const W = layout.cols, minRows = layout.minRows || layout.rows || 30;
+    const late = []; let newest = "";
+    for (const p of order) {
+      if (!p.d) continue;
+      if (p.d < newest && !/^seed-/.test(p.id)) late.push(p);
+      if (p.d > newest) newest = p.d;
+    }
+    if (!late.length) return null;
+    late.sort((a, b) => a.d.localeCompare(b.d));
+    const days = Array.from({ length: 7 }, (_, h) => order.filter(p => p.h === h).map(p => p.d ? +p.d.slice(8) : 0).sort((a, b) => a - b));
+    const label = stack => { const used = Array(7).fill(0); return stack.map(p => days[p.h][used[p.h]++] || 0); };
+    const cost = stack => { const l = label(stack); let c = 0; for (let i = 0; i < l.length; i++) for (let j = i + 1; j < l.length; j++) c += Math.max(0, l[i] - l[j]); return c; };
+    const before = layout.pieces.filter(p => p.h >= 0);
+    let stack = before;
+    for (const { h, d } of late) {
+      const l = label(stack), day = +d.slice(8);
+      let at = 0;
+      stack.forEach((p, i) => { if (p.h !== h && l[i] <= day) at = i + 1; });
+      let best = stack, bestCost = cost(stack);
+      for (let j = at; j < stack.length; j++) {
+        if (stack[j].h !== h) continue;
+        const next = stack.slice(), [piece] = next.splice(j, 1);
+        next.splice(at, 0, piece);
+        const c = cost(next);
+        if (c < bestCost) { best = next; bestCost = c; }
+      }
+      stack = best;
+    }
+    const from = stack.findIndex((p, i) => p !== before[i]);
+    if (from < 0) return null;
+    const pieces = stack.slice(0, from);
+    for (const p of stack.slice(from)) pieces.push({ h: p.h, cells: dropPiece(pieces, W, minRows, p.h) });
+    return pieces.map(p => ({ h: p.h, cells: p.cells }));
+  }
+  async function putInDateOrder() {
+    const btn = $("date-order"), msg = $("date-order-msg"), say = t => { msg.hidden = false; msg.textContent = t; };
+    btn.disabled = true;
+    try {
+      const month = monthKey();
+      if (!(await doFlush())) return say("Couldn't sync, so nothing was moved. Try again in a minute.");
+      receive(await api(`board?month=${month}`));
+      const L = sync.layout[month], pieces = L && dateOrder(L, sync.order[month]);
+      if (!pieces) return say("Already in date order.");
+      receive(await api("layout", { month, counts: sync.base[month], cols: L.cols, minRows: L.minRows, seed: L.seed, blank: L.blank, pieces }));
+      setSyncMsg(`Synced ${clock()}`);
+      say("Done. Late pieces are now at their own day.");
+    } catch (e) {
+      say(e.status === 409 ? "The board changed while this ran. Try again." : "Couldn't save the new arrangement. Try again in a minute.");
+    } finally { btn.disabled = false; }
+  }
+
   // ---------- note parsing ----------
   const KEYWORDS = [/finish|book/i, /sleep/i, /walk|steps/i, /read/i, /gym|work\s*out/i, /family/i, /movie|film/i];
   function habitFor(item) {
@@ -1303,6 +1364,7 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
 
   syncInputs();
   if (SYNC_URL) { $("sync-now").hidden = false; $("log-group").hidden = false; showMonth(); buildLog(); }
+  $("date-order").addEventListener("click", () => run(putInDateOrder));
   $("copy-log").addEventListener("click", () => {
     const text = logAsNote(), btn = $("copy-log");
     const fallback = () => { const t = $("log-text"); t.value = text; t.hidden = false; t.select(); btn.textContent = "Select and copy the text below"; };
