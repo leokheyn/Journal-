@@ -735,10 +735,11 @@ const DATA = {
             <span class="score"><span class="who">Goodreads</span>${stars(avgGR,"var(--ink-soft)",54)}<span class="val" style="color:var(--ink-soft)">${avgGR.toFixed(2)}</span></span>
           </div>
           <div class="picks">
-            <div class="pick"><span class="mk" style="color:var(--clay)">&#9829;</span>
-              <span><b>${esc((r.favorite||{}).title)}</b>${(r.favorite||{}).note ? ` &mdash; <i>${esc(r.favorite.note)}</i>` : ""}</span></div>
-            <div class="pick"><span class="mk" style="color:var(--ink-faint)">&times;</span>
-              <span><b>${esc((r.leastFavorite||{}).title)}</b>${(r.leastFavorite||{}).note ? ` &mdash; <i>${esc(r.leastFavorite.note)}</i>` : ""}</span></div>
+            ${[[r.favorite, "&#9829;", "var(--clay)"], [r.leastFavorite, "&times;", "var(--ink-faint)"]]
+              .filter(([pk]) => pk && String(pk.title || "").trim())
+              .map(([pk, mk, col]) => `<div class="pick"><span class="mk" style="color:${col}">${mk}</span>
+                <span><b>${esc(pk.title)}</b>${pk.note ? ` &mdash; <i>${esc(pk.note)}</i>` : ""}</span></div>`)
+              .join("")}
           </div>
         </div>
         ${r.sticky ? `<div class="sticky">${esc(r.sticky)}</div>` : ""}
