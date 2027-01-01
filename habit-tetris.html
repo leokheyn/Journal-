@@ -128,6 +128,16 @@ details.group > * + * { margin-top: 12px; }
 .sub > summary { font-size: 14px; font-weight: 700; }
 .sub[open] { padding-bottom: 10px; }
 .sub > * + * { margin-top: 10px; }
+.past { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
+.past th, .past td { padding: 5px 2px; text-align: center; border-top: 1px solid var(--line); font-weight: 400; }
+.past thead th { border-top: 0; vertical-align: bottom; font-size: 12px; color: var(--muted); }
+.past th:first-child { text-align: left; }
+.past svg { display: block; margin: 0 auto; }
+.past tfoot th, .past tfoot td { font-weight: 700; border-top: 2px solid var(--line); }
+.past-bingo { display: grid; gap: 8px; }
+.past-bingo:empty { display: none; }
+.past-bingo ul { margin: 0; padding-left: 18px; font-size: 14px; }
+.past-bingo p { margin: 0; font-size: 13px; color: var(--muted); }
 .todo { margin: 0; padding-left: 18px; font-size: 14px; display: grid; gap: 2px; }
 .hint { margin: 0; font-size: 13px; color: var(--muted); }
 
@@ -232,6 +242,18 @@ details.group > * + * { margin-top: 12px; }
         <textarea id="todo-text" rows="4" readonly hidden aria-label="Unfinished squares"></textarea>
       </details>
 
+      <details class="group fold" id="past-group">
+        <summary><h2>Past months</h2></summary>
+        <div class="row">
+          <label style="flex:0 1 120px">Year <select id="past-year"></select></label>
+        </div>
+        <div id="past-table"></div>
+        <p class="note" id="past-msg" role="status" hidden></p>
+        <div id="past-bingo" class="past-bingo"></div>
+        <div class="actions"><button class="btn" id="year-file" type="button">Download my year</button></div>
+        <p class="note">The spreadsheet has every month's totals, the full log with your notes, and your bingo squares. Totals and the log are kept online with the widget's. Bingo squares are kept only on this device and in your backup file.</p>
+      </details>
+
       <div class="actions">
         <button class="btn primary" id="print" type="button">Print</button>
         <button class="btn" id="pdf" type="button">Save as PDF</button>
@@ -279,7 +301,7 @@ details.group > * + * { margin-top: 12px; }
           <p class="saved" id="saved-msg" role="status"></p>
           <p class="saved" id="sync-msg" role="status" hidden></p>
         </div>
-        <p class="note">Everything saves in this browser on this device. A backup file lets you move it to another device or keep a copy before starting a new month.</p>
+        <p class="note">Everything saves in this browser on this device. A backup file lets you move it to another device. It includes past bingo boards.</p>
         <p class="note" id="version"></p>
       </div>
     </section>
@@ -888,6 +910,12 @@ details.group > * + * { margin-top: 12px; }
     showSaved(ok, how);
     return ok;
   }
+  function saveFile(file) {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(file); a.download = file.name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  }
   function downloadJson(name, data) {
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: "application/json" }));
@@ -1355,13 +1383,172 @@ details.group > * + * { margin-top: 12px; }
     file.text().then(t => {
       const d = JSON.parse(t), s2 = d.state || d;
       if (!s2 || !Array.isArray(s2.habits)) throw new Error("not a Habit Tetris backup");
-      st = Object.assign(defaults(), s2);
+      const kept = mergeHistory(st.history, s2.history);
+      st = Object.assign(defaults(), s2, { history: kept });
       if (!st.bingo || !Array.isArray(st.bingo.done)) st.bingo = defaults().bingo;
       syncInputs(); buildHabits(); buildBingo(); update();
       saveNow("Restored and saved");
+      fillYears(); showPast();
     }).catch(() => { $("saved-msg").textContent = "That file isn't a Habit Tetris backup."; });
     e.target.value = "";
   });
+  // ---------- past months ----------
+  // Totals and logs live in the service. Bingo squares stay on this device (st.history, so they
+  // are also in the backup file): the service has no password and squares can be private.
+  const bingoMonth = () => st.bingoMonth || monthKey();
+  const bingoCopy = () => ({ squares: st.bingo.done.map((done, i) => ({ text: squareText(st.bingo, i).trim(), done: !!done })).filter(q => q.text) });
+  const doneCount = b => b.squares.filter(q => q.done).length;
+  function keepMonth() {
+    const h = st.history || (st.history = {}), bm = bingoMonth(), cm = monthKey();
+    const b = bingoCopy(), old = h[bm] && h[bm].bingo;
+    if (b.squares.length && (!old || doneCount(b) >= doneCount(old))) h[bm] = { ...h[bm], bingo: b };
+    h[cm] = { ...h[cm], counts: st.habits.map(x => x.count), names: st.habits.map(x => x.name) };
+  }
+  // Bring in months from a backup without losing ones already here.
+  function mergeHistory(a = {}, b = {}) {
+    const out = { ...a };
+    for (const [m, v] of Object.entries(b || {})) {
+      const o = out[m] || {};
+      out[m] = { ...o, ...v };
+      if (o.bingo && (!v.bingo || doneCount(o.bingo) > doneCount(v.bingo))) out[m].bingo = o.bingo;
+    }
+    return out;
+  }
+  const years = {}; // year -> months the service sent
+  async function loadYear(year) {
+    if (!SYNC_URL) return { months: [], full: false };
+    await flush();
+    try {
+      const r = await api(`year?year=${year}`);
+      if (!r || !Array.isArray(r.months)) throw new Error("no year");
+      years[year] = r.months;
+      return { months: r.months, full: true };
+    } catch (e) { return { months: years[year] || [], full: false, old: e.status === 404 }; }
+  }
+  // month -> {counts, log, bingo} for one year, from the service, what's on this device, or both
+  function yearData(year, months) {
+    const out = new Map(), at = m => out.get(m) || out.set(m, { month: m, counts: null, log: [], bingo: null }).get(m);
+    for (const [m, v] of Object.entries(st.history || {})) if (m.startsWith(year)) Object.assign(at(m), { counts: v.counts || null, bingo: v.bingo || null });
+    for (const [m, c] of Object.entries(sync.base)) if (m.startsWith(year) && shown(m).some(Boolean)) {
+      at(m).counts = shown(m);
+      at(m).log = ((sync.order || {})[m] || []);
+    }
+    for (const v of months) Object.assign(at(v.month), { counts: v.counts, log: v.log });
+    const bm = bingoMonth(), live = bingoCopy();
+    if (bm.startsWith(year) && !st.example && live.squares.length) { const o = at(bm); if (!o.bingo || doneCount(live) >= doneCount(o.bingo)) o.bingo = live; }
+    return [...out.values()].filter(v => (v.counts && v.counts.some(Boolean)) || v.bingo).sort((a, b) => a.month.localeCompare(b.month));
+  }
+  const habitName = i => st.habits[i].name.replace(/\s*\|\s*/g, " ").trim();
+  const sumOf = rows => Array.from({ length: 7 }, (_, i) => rows.reduce((a, r) => a + (r.counts ? r.counts[i] : 0), 0));
+  const pastYear = () => $("past-year").value;
+  function fillYears() {
+    const sel = $("past-year"), keep = sel.value, top = Math.max(now.getFullYear(), +monthKey().slice(0, 4));
+    sel.innerHTML = "";
+    for (let y = top; y >= 2025; y--) sel.add(new Option(y, y));
+    sel.value = keep || monthKey().slice(0, 4);
+  }
+  function drawPast(rows) {
+    const year = pastYear(), cell = (r, i) => r.counts ? r.counts[i] : "–";
+    const head = st.habits.map((h, i) => `<th scope="col" title="${esc(habitName(i))}">${miniPiece(i, h.color).replace('width="26" height="26"', 'width="22" height="22"').replace('aria-hidden="true"', `role="img" aria-label="${esc(habitName(i))}"`)}</th>`).join("");
+    const body = rows.map(r => `<tr><th scope="row">${MONTHS[+r.month.slice(5) - 1].slice(0, 3)}</th>${st.habits.map((_, i) => `<td>${cell(r, i)}</td>`).join("")}<td>${r.bingo ? doneCount(r.bingo) : "–"}</td></tr>`).join("");
+    const withBingo = rows.filter(r => r.bingo), total = sumOf(rows);
+    $("past-table").innerHTML = rows.length
+      ? `<table class="past"><thead><tr><th scope="col"></th>${head}<th scope="col">Bingo</th></tr></thead><tbody>${body}</tbody><tfoot><tr><th scope="row">Total</th>${total.map(n => `<td>${n}</td>`).join("")}<td>${withBingo.length ? withBingo.reduce((a, r) => a + doneCount(r.bingo), 0) : "–"}</td></tr></tfoot></table>`
+      : `<p class="note">Nothing saved for ${year} yet.</p>`;
+    const open = new Set([...$("past-bingo").querySelectorAll("details[open]")].map(d => d.dataset.month));
+    $("past-bingo").innerHTML = withBingo.map(r => {
+      const list = done => r.bingo.squares.filter(q => q.done === done).map(q => `<li>${esc(q.text)}</li>`).join("");
+      const left = list(false), did = list(true);
+      return `<details class="fold sub" data-month="${r.month}"${open.has(r.month) ? " open" : ""}><summary>${MONTHS[+r.month.slice(5) - 1]} bingo: ${doneCount(r.bingo)} of ${r.bingo.squares.length}</summary>${did ? `<p>Finished</p><ul>${did}</ul>` : ""}${left ? `<p>Not finished</p><ul>${left}</ul>` : ""}</details>`;
+    }).join("");
+  }
+  async function showPast() {
+    if (!$("past-group").open) return;
+    const year = pastYear();
+    drawPast(yearData(year, years[year] || []));
+    const r = await loadYear(year);
+    if (year !== pastYear()) return;
+    drawPast(yearData(year, r.months));
+    const msg = $("past-msg");
+    msg.hidden = r.full || !SYNC_URL;
+    msg.textContent = r.old ? "Older months will show here once the online service is updated." : "Offline: showing what's saved on this device.";
+  }
+  $("past-group").addEventListener("toggle", showPast);
+  $("past-year").addEventListener("change", showPast);
+
+  // A plain .xlsx: an uncompressed zip of a few small XML files, so no library is needed.
+  function xlsxFile(name, sheets) {
+    const enc = new TextEncoder();
+    const x = t => String(t).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    const col = i => String.fromCharCode(65 + i);
+    const cell = (v, r, c, bold) => {
+      const at = `r="${col(c)}${r}"`, b = bold ? 1 : 0;
+      if (v === null || v === undefined || v === "") return "";
+      if (typeof v === "number") return `<c ${at} s="${b}"><v>${v}</v></c>`;
+      if (v.date) return `<c ${at} s="2"><v>${Math.round(Date.UTC(...v.date.split("-").map((n, i) => i === 1 ? n - 1 : +n)) / 864e5) + 25569}</v></c>`;
+      if (v.f) return `<c ${at} s="${b}"><f>${x(v.f)}</f><v>${v.v}</v></c>`;
+      return `<c ${at} s="${b}" t="inlineStr"><is><t xml:space="preserve">${x(v)}</t></is></c>`;
+    };
+    const head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n', ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main", rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    const files = {
+      "[Content_Types].xml": `${head}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join("")}</Types>`,
+      "_rels/.rels": `${head}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${rel}/officeDocument" Target="xl/workbook.xml"/></Relationships>`,
+      "xl/workbook.xml": `${head}<workbook xmlns="${ns}" xmlns:r="${rel}"><sheets>${sheets.map((s, i) => `<sheet name="${x(s.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join("")}</sheets></workbook>`,
+      "xl/_rels/workbook.xml.rels": `${head}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="${rel}/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join("")}<Relationship Id="rId${sheets.length + 1}" Type="${rel}/styles" Target="styles.xml"/></Relationships>`,
+      "xl/styles.xml": `${head}<styleSheet xmlns="${ns}"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="3"><xf xfId="0"/><xf fontId="1" applyFont="1" xfId="0"/><xf numFmtId="14" applyNumberFormat="1" xfId="0"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`,
+    };
+    sheets.forEach((s, i) => {
+      files[`xl/worksheets/sheet${i + 1}.xml`] = `${head}<worksheet xmlns="${ns}"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>${s.widths.map((w, c) => `<col min="${c + 1}" max="${c + 1}" width="${w}" customWidth="1"/>`).join("")}</cols><sheetData>${s.rows.map((row, r) => `<row r="${r + 1}">${row.map((v, c) => cell(v, r + 1, c, r === 0 || row.bold)).join("")}</row>`).join("")}</sheetData></worksheet>`;
+    });
+    const table = Array.from({ length: 256 }, (_, n) => { for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1; return n >>> 0; });
+    const crc = b => { let c = 0xffffffff; for (const v of b) c = table[(c ^ v) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+    const parts = [], dir = []; let at = 0;
+    const rec = (size, fields) => { const d = new DataView(new ArrayBuffer(size)); for (const [o, n, v] of fields) n === 4 ? d.setUint32(o, v, true) : d.setUint16(o, v, true); return new Uint8Array(d.buffer); };
+    for (const [path, text] of Object.entries(files)) {
+      const n = enc.encode(path), b = enc.encode(text), c = crc(b);
+      parts.push(rec(30, [[0, 4, 0x04034b50], [4, 2, 20], [12, 2, 33], [14, 4, c], [18, 4, b.length], [22, 4, b.length], [26, 2, n.length]]), n, b);
+      dir.push(rec(46, [[0, 4, 0x02014b50], [4, 2, 20], [6, 2, 20], [14, 2, 33], [16, 4, c], [20, 4, b.length], [24, 4, b.length], [28, 2, n.length], [42, 4, at]]), n);
+      at += 30 + n.length + b.length;
+    }
+    const size = dir.reduce((a, d) => a + d.length, 0), count = Object.keys(files).length;
+    return new File([...parts, ...dir, rec(22, [[0, 4, 0x06054b50], [8, 2, count], [10, 2, count], [12, 4, size], [16, 4, at]])], name, { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+  }
+  function yearSheets(year, rows) {
+    const names = st.habits.map((_, i) => habitName(i)), last = rows.length + 1, total = sumOf(rows);
+    const totals = [["Month", ...names, "Bingo squares"], ...rows.map(r => [MONTHS[+r.month.slice(5) - 1], ...(r.counts || Array(7).fill(null)), r.bingo ? doneCount(r.bingo) : null])];
+    const sums = ["Total", ...[...total, rows.reduce((a, r) => a + (r.bingo ? doneCount(r.bingo) : 0), 0)].map((v, i) => ({ f: `SUM(${String.fromCharCode(66 + i)}2:${String.fromCharCode(66 + i)}${last})`, v }))];
+    sums.bold = true; totals.push(sums);
+    const log = rows.flatMap(r => r.log.filter(p => p.d)).sort((a, b) => a.d.localeCompare(b.d));
+    return [
+      { name: `${year} totals`, widths: [13, 15, 13, 15, 14, 14, 14, 13, 14], rows: totals },
+      { name: "Log", widths: [12, 12, 18, 44], rows: [["Date", "Day", "Habit", "Note"], ...log.map(p => [{ date: p.d }, dayLabel(p.d).split(" ")[0], names[p.h], p.n || ""])] },
+      { name: "Bingo", widths: [13, 44, 10], rows: [["Month", "Square", "Finished"], ...rows.flatMap(r => r.bingo ? r.bingo.squares.map(q => [MONTHS[+r.month.slice(5) - 1], q.text, q.done ? "Yes" : "No"]) : [])] },
+    ];
+  }
+  // Like the PDF: the phone's share sheet needs a fresh tap once the file is ready.
+  let readyYear = null;
+  $("year-file").addEventListener("click", async () => {
+    const btn = $("year-file"), msg = $("past-msg");
+    if (readyYear) {
+      const file = readyYear;
+      readyYear = null; btn.textContent = "Download my year";
+      try {
+        if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: file.name }); msg.hidden = true; return; }
+      } catch (e) { if (e.name === "AbortError") { msg.hidden = true; return; } }
+      saveFile(file); msg.textContent = `Saved ${file.name}.`;
+      return;
+    }
+    const year = pastYear();
+    btn.disabled = true;
+    const r = await loadYear(year), rows = yearData(year, r.months);
+    btn.disabled = false; msg.hidden = false;
+    if (!rows.length) { msg.textContent = `Nothing saved for ${year} yet.`; return; }
+    const file = xlsxFile(`habit-tetris-${year}.xlsx`, yearSheets(year, rows)), short = r.full ? "" : " Only the months saved on this device are in it.";
+    if (standalone) { readyYear = file; btn.textContent = "Open spreadsheet"; msg.textContent = `Ready. Tap Open spreadsheet, then Save to Files.${short}`; }
+    else { saveFile(file); msg.textContent = `Saved ${file.name}.${short}`; }
+  });
+  $("past-year").addEventListener("change", () => { readyYear = null; $("year-file").textContent = "Download my year"; });
+
   // Start next month: unfinished squares carry over, counts reset. Needs a second tap.
   let armed = 0;
   $("next-month").addEventListener("click", () => {
@@ -1369,14 +1556,16 @@ details.group > * + * { margin-top: 12px; }
     if (Date.now() - armed > 6000) {
       armed = Date.now();
       msg.hidden = false;
-      msg.textContent = `This clears ${MONTHS[st.month]}: habit counts go to 0, finished bingo squares are removed and the unfinished ones carry over to ${MONTHS[next]}. Download a backup first if you want to keep ${MONTHS[st.month]}. Tap "Start next month" again to go ahead.`;
+      msg.textContent = `Habit counts start at 0 and unfinished squares carry over to ${MONTHS[next]}. ${MONTHS[st.month]}'s totals and bingo squares move to Past months. Tap "Start next month" again to go ahead.`;
       $("next-month").textContent = `Yes, start ${MONTHS[next]}`;
       return;
     }
     armed = 0;
     const b = st.bingo, carry = [];
     for (let i = 0; i < 25; i++) if (i !== CENTER && !b.done[i] && squareText(b, i).trim()) carry.push(squareText(b, i));
+    keepMonth();
     st.month = next; st.title = ""; st.example = false; st.seed = 1;
+    st.bingoMonth = monthKey();
     st.habits.forEach(h => { h.count = 0; });
     st.habits.forEach((h, i) => { h.color = PALETTES[next][i]; });
     st.bingo = { items: carry, free: "", color: BINGO_COLORS[next], done: Array.from({ length: 25 }, (_, i) => i === CENTER) };
@@ -1385,6 +1574,7 @@ details.group > * + * { margin-top: 12px; }
     msg.textContent = `Started ${MONTHS[next]} with ${carry.length} squares carried over. Add ${24 - carry.length} new ones and a free space.`;
     saveNow("Saved");
     pull();
+    fillYears(); showPast();
   });
 
   let framed = true;
@@ -1392,10 +1582,11 @@ details.group > * + * { margin-top: 12px; }
   if (framed) { $("print").hidden = true; $("pdf").hidden = true; $("frame-hint").hidden = false; }
 
   syncInputs();
+  fillYears();
   // ---------- updates ----------
   // Phones keep an old copy of the page, most of all the Home Screen app. Ask the site for the
   // current one (which also refreshes that copy) and reload once if its version is different.
-  const VERSION = "2027-01-01.2";
+  const VERSION = "2027-01-01.3";
   $("version").textContent = `Page version ${VERSION}`;
   async function checkForUpdate() {
     if (location.protocol !== "https:" || window.top !== window) return;

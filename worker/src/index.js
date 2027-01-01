@@ -1,11 +1,13 @@
-// Habit Tetris counts service: one JSON document per month in KV, shared by the
+// Habit Tetris counts service: one JSON document per month in D1, shared by the
 // habit-tetris.html page and the iPhone widget. No auth by design (the widget can't
-// hold a secret); the damage limit is +1/-1 writes only, a month window and a rate limit.
+// hold a secret); the damage limit is +1/-1 writes only, a month window for changes and a
+// rate limit. Any past month can be read; an empty past month can be seeded once.
 
 import { syncLayout, assignIds } from "./packer.js";
 
 const HABITS = 7;
-const MONTH_RE = /^\d{4}-\d{2}$/;
+const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+const FIRST_MONTH = "2025-01";
 const PER_MINUTE = 30;
 const PER_DAY = 500;
 const MAX_BATCH = 100;
@@ -18,14 +20,20 @@ export default {
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
     try {
       if (request.method === "GET" && url.pathname === "/v1/board") {
-        const month = checkMonth(url.searchParams.get("month"));
+        const month = checkPastMonth(url.searchParams.get("month"));
         return json(publicBoard(await readBoard(env, month)), 200, cors);
+      }
+      // A whole year's totals and logs in one reply, for the page's Past months and its spreadsheet.
+      if (request.method === "GET" && url.pathname === "/v1/year") {
+        const year = url.searchParams.get("year") || "";
+        if (!/^\d{4}$/.test(year) || year < FIRST_MONTH.slice(0, 4) || year > nyMonth(1).slice(0, 4)) throw new HttpError(400, "year must look like 2027");
+        return json({ year, months: await readYear(env, year) }, 200, cors);
       }
       if (request.method === "POST" && url.pathname.startsWith("/v1/")) {
         const op = url.pathname.slice(4);
         if (!["add", "remove", "batch", "seed", "layout", "note"].includes(op)) return json({ error: "not found" }, 404, cors);
         const body = await readJson(request);
-        const month = checkMonth(body.month);
+        const month = op === "seed" ? checkPastMonth(body.month) : checkMonth(body.month);
         const board = await readBoard(env, month);
         const limited = rateLimit(board, op === "layout");
         if (limited) return json({ error: limited }, 429, cors);
@@ -46,8 +54,9 @@ export default {
         }
         board.counts = countsOf(board.order);
         // new pieces drop onto the stored board; removed ones come out
-        if (op !== "note" && op !== "layout") board.layout = syncLayout(board.layout || DEFAULT_LAYOUT, board.order);
-        board.layout.counts = board.counts;
+        // (a past month is only kept for its totals and log, so it gets no board)
+        if (op !== "note" && op !== "layout" && inWindow(month)) board.layout = syncLayout(board.layout || DEFAULT_LAYOUT, board.order);
+        if (board.layout) board.layout.counts = board.counts;
         board.updated = new Date().toISOString();
         await saveBoard(env, month, board);
         return json(publicBoard(board), 200, cors);
@@ -98,7 +107,17 @@ function nyMonth(delta = 0) {
 
 function checkMonth(month) {
   if (typeof month !== "string" || !MONTH_RE.test(month)) throw new HttpError(400, "month must look like 2026-12");
-  if (![nyMonth(-1), nyMonth(0), nyMonth(1)].includes(month)) throw new HttpError(400, "month must be within one month of now");
+  if (!inWindow(month)) throw new HttpError(400, "month must be within one month of now");
+  return month;
+}
+
+// Months that can be changed: last, this and next.
+function inWindow(month) { return [nyMonth(-1), nyMonth(0), nyMonth(1)].includes(month); }
+
+// Months that can be read, or seeded while empty: anything from FIRST_MONTH to next month.
+function checkPastMonth(month) {
+  if (typeof month !== "string" || !MONTH_RE.test(month)) throw new HttpError(400, "month must look like 2026-12");
+  if (month < FIRST_MONTH || month > nyMonth(1)) throw new HttpError(400, `month must be from ${FIRST_MONTH} to next month`);
   return month;
 }
 
@@ -135,6 +154,20 @@ async function readBoard(env, month) {
   }
   if (stored) return stored;
   return { month, counts: Array(HABITS).fill(0), order: [], updated: null };
+}
+
+// The year's months that have pieces: counts, and the log as {h, d, n}.
+async function readYear(env, year) {
+  const d1 = await db(env);
+  let boards;
+  if (d1) {
+    const { results } = await d1.prepare("SELECT month, json_extract(doc, '$.order') AS ord FROM boards WHERE month BETWEEN ? AND ? ORDER BY month").bind(`${year}-01`, `${year}-12`).all();
+    boards = results.map(r => ({ month: r.month, order: JSON.parse(r.ord || "[]") }));
+  } else {
+    const months = Array.from({ length: 12 }, (_, i) => `${year}-${String(i + 1).padStart(2, "0")}`);
+    boards = await Promise.all(months.map(async month => ({ month, order: (await readBoard(env, month)).order })));
+  }
+  return boards.filter(b => b.order.length).map(b => ({ month: b.month, counts: countsOf(b.order), log: b.order.map(({ h, d, n }) => ({ h, d: d || undefined, n })) }));
 }
 
 async function saveBoard(env, month, board) {
@@ -212,7 +245,7 @@ const DEFAULT_LAYOUT = { cols: 16, minRows: 30, seed: 1, blank: false, pieces: [
 // What clients see: the month without the rate-limit bookkeeping. layout is always current.
 function publicBoard(board) {
   const { rl, ...pub } = board;
-  if (!pub.layout && pub.order.length) pub.layout = { ...syncLayout(DEFAULT_LAYOUT, pub.order), counts: pub.counts };
+  if (!pub.layout && pub.order.length && inWindow(pub.month)) pub.layout = { ...syncLayout(DEFAULT_LAYOUT, pub.order), counts: pub.counts };
   return { ...pub, layout: pub.layout || null };
 }
 

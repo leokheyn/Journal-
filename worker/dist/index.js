@@ -155,7 +155,8 @@ __name(syncLayout, "syncLayout");
 
 // src/index.js
 var HABITS = 7;
-var MONTH_RE = /^\d{4}-\d{2}$/;
+var MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+var FIRST_MONTH = "2025-01";
 var PER_MINUTE = 30;
 var PER_DAY = 500;
 var MAX_BATCH = 100;
@@ -167,14 +168,19 @@ var index_default = {
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
     try {
       if (request.method === "GET" && url.pathname === "/v1/board") {
-        const month = checkMonth(url.searchParams.get("month"));
+        const month = checkPastMonth(url.searchParams.get("month"));
         return json(publicBoard(await readBoard(env, month)), 200, cors);
+      }
+      if (request.method === "GET" && url.pathname === "/v1/year") {
+        const year = url.searchParams.get("year") || "";
+        if (!/^\d{4}$/.test(year) || year < FIRST_MONTH.slice(0, 4) || year > nyMonth(1).slice(0, 4)) throw new HttpError(400, "year must look like 2027");
+        return json({ year, months: await readYear(env, year) }, 200, cors);
       }
       if (request.method === "POST" && url.pathname.startsWith("/v1/")) {
         const op = url.pathname.slice(4);
         if (!["add", "remove", "batch", "seed", "layout", "note"].includes(op)) return json({ error: "not found" }, 404, cors);
         const body = await readJson(request);
-        const month = checkMonth(body.month);
+        const month = op === "seed" ? checkPastMonth(body.month) : checkMonth(body.month);
         const board = await readBoard(env, month);
         const limited = rateLimit(board, op === "layout");
         if (limited) return json({ error: limited }, 429, cors);
@@ -194,8 +200,8 @@ var index_default = {
           if (err) return json({ error: err }, 409, cors);
         }
         board.counts = countsOf(board.order);
-        if (op !== "note" && op !== "layout") board.layout = syncLayout(board.layout || DEFAULT_LAYOUT, board.order);
-        board.layout.counts = board.counts;
+        if (op !== "note" && op !== "layout" && inWindow(month)) board.layout = syncLayout(board.layout || DEFAULT_LAYOUT, board.order);
+        if (board.layout) board.layout.counts = board.counts;
         board.updated = (/* @__PURE__ */ new Date()).toISOString();
         await saveBoard(env, month, board);
         return json(publicBoard(board), 200, cors);
@@ -253,10 +259,20 @@ function nyMonth(delta = 0) {
 __name(nyMonth, "nyMonth");
 function checkMonth(month) {
   if (typeof month !== "string" || !MONTH_RE.test(month)) throw new HttpError(400, "month must look like 2026-12");
-  if (![nyMonth(-1), nyMonth(0), nyMonth(1)].includes(month)) throw new HttpError(400, "month must be within one month of now");
+  if (!inWindow(month)) throw new HttpError(400, "month must be within one month of now");
   return month;
 }
 __name(checkMonth, "checkMonth");
+function inWindow(month) {
+  return [nyMonth(-1), nyMonth(0), nyMonth(1)].includes(month);
+}
+__name(inWindow, "inWindow");
+function checkPastMonth(month) {
+  if (typeof month !== "string" || !MONTH_RE.test(month)) throw new HttpError(400, "month must look like 2026-12");
+  if (month < FIRST_MONTH || month > nyMonth(1)) throw new HttpError(400, `month must be from ${FIRST_MONTH} to next month`);
+  return month;
+}
+__name(checkPastMonth, "checkPastMonth");
 function checkHabit(h) {
   if (!Number.isInteger(h) || h < 0 || h >= HABITS) throw new HttpError(400, "habit must be an integer 0-6");
   return h;
@@ -292,6 +308,19 @@ async function readBoard(env, month) {
   return { month, counts: Array(HABITS).fill(0), order: [], updated: null };
 }
 __name(readBoard, "readBoard");
+async function readYear(env, year) {
+  const d1 = await db(env);
+  let boards;
+  if (d1) {
+    const { results } = await d1.prepare("SELECT month, json_extract(doc, '$.order') AS ord FROM boards WHERE month BETWEEN ? AND ? ORDER BY month").bind(`${year}-01`, `${year}-12`).all();
+    boards = results.map((r) => ({ month: r.month, order: JSON.parse(r.ord || "[]") }));
+  } else {
+    const months = Array.from({ length: 12 }, (_, i) => `${year}-${String(i + 1).padStart(2, "0")}`);
+    boards = await Promise.all(months.map(async (month) => ({ month, order: (await readBoard(env, month)).order })));
+  }
+  return boards.filter((b) => b.order.length).map((b) => ({ month: b.month, counts: countsOf(b.order), log: b.order.map(({ h, d, n }) => ({ h, d: d || void 0, n })) }));
+}
+__name(readYear, "readYear");
 async function saveBoard(env, month, board) {
   const d1 = await db(env);
   if (d1) await d1.prepare("INSERT INTO boards (month, doc) VALUES (?, ?) ON CONFLICT(month) DO UPDATE SET doc = excluded.doc").bind(month, JSON.stringify(board)).run();
@@ -367,7 +396,7 @@ __name(spreadOrder, "spreadOrder");
 var DEFAULT_LAYOUT = { cols: 16, minRows: 30, seed: 1, blank: false, pieces: [] };
 function publicBoard(board) {
   const { rl, ...pub } = board;
-  if (!pub.layout && pub.order.length) pub.layout = { ...syncLayout(DEFAULT_LAYOUT, pub.order), counts: pub.counts };
+  if (!pub.layout && pub.order.length && inWindow(pub.month)) pub.layout = { ...syncLayout(DEFAULT_LAYOUT, pub.order), counts: pub.counts };
   return { ...pub, layout: pub.layout || null };
 }
 __name(publicBoard, "publicBoard");
