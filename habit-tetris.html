@@ -274,6 +274,12 @@ details.group > * + * { margin-top: 12px; }
       <details class="group fold">
         <summary><h2>Board</h2></summary>
         <div class="row">
+          <label style="flex-basis:100%">Notebook
+            <select id="notebook">
+              <option value="auto">Automatic (B6+ from January 2027)</option>
+              <option value="b6">B6+: 115 × 175 mm</option>
+              <option value="large">Larger: 120 × 175 mm</option>
+            </select></label>
           <label>Columns <input id="cols" type="number" min="6" max="20" step="1"></label>
           <label>Square size (mm) <input id="cell" type="number" min="3" max="8" step="0.5"></label>
           <label>Rows <input id="rows" type="number" min="4" max="60" step="1"></label>
@@ -325,7 +331,7 @@ details.group > * + * { margin-top: 12px; }
   const MONTHS = ["January","February","March","April","May","June","July","August","September","October","November","December"];
   // Colors in habit order: I, S, Z, T, J, L, O.
   const PALETTES = [
-    ["#2e4a8b","#7fb7e6","#3fa7a7","#8f9cc0","#6c5ca8","#2a8fc9","#c4d4ea"], // Jan: frost
+    ["#cd903d","#91c0d2","#425a64","#ceddd8","#2e2e50","#9a3348","#fcc862"], // Jan: snow and embers
     ["#c8102e","#f48fb1","#e0457b","#8e1b3a","#b05bb8","#ff7f7f","#f3bcd3"], // Feb: valentines
     ["#f2c12e","#2e8b57","#8bc34a","#1e6e5a","#5daa68","#a8d8b9","#d9e36a"], // Mar: shamrock
     ["#f7dc7a","#9ed9b8","#8ec5e8","#b7a6e0","#7da9d9","#c9a0dc","#f6a8c0"], // Apr: showers
@@ -622,7 +628,8 @@ details.group > * + * { margin-top: 12px; }
     }
 
     // Everything sits on the journal's grid: margins are whole squares so the print lines up with the dots.
-    const leftCols = 1, keyCols = st.showLegend ? 6 : 1, rightCols = 1, aboveRows = st.showTitle ? 4 : 1, belowRows = 1;
+    const side = narrowPage() ? 0.5 : 1; // B6+: slimmer side margins, same 5 mm squares
+    const leftCols = side, keyCols = st.showLegend ? 6 : 1, rightCols = side, aboveRows = st.showTitle ? 4 : 1, belowRows = 1;
     const pieceH = PIECES.map(p => Math.max(...p.cells.map(q => q[1])) + 1);
     const need = pieceH.reduce((a, b) => a + b, 0);
     const gapRows = Math.max(1, (rows - need) / 6);
@@ -690,7 +697,7 @@ details.group > * + * { margin-top: 12px; }
   }
 
   // ---------- bingo ----------
-  const BINGO_COLORS = ["#4f7cc4","#e0457b","#3f9a5a","#7da9d9","#f48fb1","#e2673a","#d6335a","#f47a20","#c0392b","#d38324","#6e332f","#2556b8"]; // Nov bingo: autumn leaves, Dec: royal blue
+  const BINGO_COLORS = ["#ce9d3e","#e0457b","#3f9a5a","#7da9d9","#f48fb1","#e2673a","#d6335a","#f47a20","#c0392b","#d38324","#6e332f","#2556b8"]; // Nov bingo: autumn leaves, Dec: royal blue
   const OCT_SQUARES = ["Repair AMS Lite","Ship out Film","Shutters in Front Room","Storage Solution in Garage","Record Store Trip","Yield Work for Chris","BI Checkout CapEx","3 Mil Bonding Recipe","Hang McLaren Cars","Start Phil. Book","Waterproof Sconces","Catch up Notebook","Print Workspace Hero","Update Test Floor Layout","Facilities Action Items","Buy Tema B-Day Gift","Assembly Textbooks","EPI Cans Decision","Schedule Sprinkler","Mount Furniture","Assy DB Claude App","Bike Ride","DATAQ Eval","15+ Gym Trip"];
   const CENTER = 12;
   // square i of the 5x5 grid: the center is the free space, the 24 items fill the rest in order
@@ -730,6 +737,11 @@ details.group > * + * { margin-top: 12px; }
   }
 
   // Same page size and title as the Tetris page so the two sit side by side as a spread.
+  // Page size: 115 x 175 mm fits a B6+ notebook (125 x 190), 120 x 175 the larger one used through 2026.
+  function narrowPage() {
+    return st.notebook === "b6" || (st.notebook !== "large" && monthKey() >= "2027-01");
+  }
+
   function renderBingo(st, totalW, totalH) {
     const c = st.cell, b = st.bingo;
     const cols = Math.round(totalW / c), rows = Math.round(totalH / c);
@@ -781,7 +793,7 @@ details.group > * + * { margin-top: 12px; }
   const now = new Date();
   const defaults = () => ({
     month: now.getMonth(), title: "", cols: 16, cell: 5, rows: 30,
-    blank: false, dots: true, outline: false, shaded: false, showTitle: true, showLegend: true, cut: true, seed: 1, example: true,
+    notebook: "auto", blank: false, dots: true, outline: false, shaded: false, showTitle: true, showLegend: true, cut: true, seed: 1, example: true,
     habits: DEFAULT_NAMES.map((name, i) => ({ name, color: PALETTES[now.getMonth()][i], count: EXAMPLE_COUNTS[i] })),
     bingoOn: true, bingoFill: true,
     bingo: { items: OCT_SQUARES.slice(), free: "33rd B-Day", color: BINGO_COLORS[now.getMonth()], done: Array.from({ length: 25 }, (_, i) => i === CENTER) },
@@ -794,6 +806,10 @@ details.group > * + * { margin-top: 12px; }
       if (saved.rows === undefined) { delete saved.cols; delete saved.blank; delete saved.extra; }
       st = Object.assign(st, saved);
       if (!st.bingo || !Array.isArray(st.bingo.done)) st.bingo = defaults().bingo;
+      // January 2027 got new colors: swap in the ones that weren't changed by hand
+      const oldJan = ["#2e4a8b","#7fb7e6","#3fa7a7","#8f9cc0","#6c5ca8","#2a8fc9","#c4d4ea"];
+      if (st.month === 0 && st.habits.every((h, i) => h.color === oldJan[i])) st.habits.forEach((h, i) => { h.color = PALETTES[0][i]; });
+      if (st.month === 0 && st.bingo.color === "#4f7cc4") st.bingo.color = BINGO_COLORS[0];
     }
   } catch (e) { /* storage unavailable: start from defaults */ }
   const save = () => saveNow("Saved automatically");
@@ -838,6 +854,7 @@ details.group > * + * { margin-top: 12px; }
     $("title").placeholder = MONTHS[st.month];
     $("cols").value = st.cols; $("cell").value = st.cell; $("rows").value = st.rows;
     for (const k of ["blank", "dots", "shaded", "outline", "showTitle", "showLegend", "cut", "bingoOn", "bingoFill"]) $(k).checked = st[k];
+    $("notebook").value = st.notebook || "auto";
     $("bingo-items").value = st.bingo.items.join("\n");
     $("bingo-free").value = st.bingo.free;
     $("bingo-color").value = st.bingo.color;
@@ -1268,6 +1285,7 @@ details.group > * + * { margin-top: 12px; }
   });
   num("cols", 6, 20); num("cell", 3, 8); num("rows", 4, 60);
   for (const k of ["blank", "dots", "shaded", "outline", "showTitle", "showLegend", "cut", "bingoOn", "bingoFill"]) $(k).addEventListener("change", e => { st[k] = e.target.checked; schedule(); });
+  $("notebook").addEventListener("change", e => { st.notebook = e.target.value; schedule(); });
   ["cols", "rows"].forEach(id => $(id).addEventListener("input", () => { if (SYNC_URL) repack(); }));
   $("blank").addEventListener("change", () => { if (SYNC_URL) repack(); });
   $("bingo-items").addEventListener("input", e => { st.bingo.items = e.target.value.split(/\r?\n/).map(t => t.trim()).filter(Boolean).slice(0, 24); buildBingo(); schedule(); });
@@ -1586,7 +1604,7 @@ details.group > * + * { margin-top: 12px; }
   // ---------- updates ----------
   // Phones keep an old copy of the page, most of all the Home Screen app. Ask the site for the
   // current one (which also refreshes that copy) and reload once if its version is different.
-  const VERSION = "2027-01-01.3";
+  const VERSION = "2027-01-01.4";
   $("version").textContent = `Page version ${VERSION}`;
   async function checkForUpdate() {
     if (location.protocol !== "https:" || window.top !== window) return;

@@ -235,6 +235,12 @@ body.capturing .page.cut { outline: none; }
       <div class="group">
         <h2>Page</h2>
         <div class="row">
+          <label style="flex-basis:100%">Notebook
+            <select id="notebook">
+              <option value="115x175">B6+: 115 × 175 mm</option>
+              <option value="120x175">Larger: 120 × 175 mm</option>
+              <option value="">Custom size</option>
+            </select></label>
           <label>Width (mm) <input id="pw" type="number" min="80" max="200" step="5"></label>
           <label>Height (mm) <input id="ph" type="number" min="100" max="270" step="5"></label>
           <label>Ink <input type="color" id="ink"></label>
@@ -244,7 +250,7 @@ body.capturing .page.cut { outline: none; }
           <label><input id="cut" type="checkbox"> Dashed cut line</label>
           <label><input id="twoUp" type="checkbox"> Two pages per sheet (landscape letter)</label>
         </div>
-        <p class="note">120 × 175&nbsp;mm matches the habit board, and two fit side by side on a landscape 8.5 × 11 sheet. The dots are 5&nbsp;mm apart. Print at 100% scale.</p>
+        <p class="note">Both sizes match the habit board. 115 × 175&nbsp;mm leaves a 5&nbsp;mm edge in a B6+ notebook (125 × 190). Two pages fit side by side on a landscape 8.5 × 11 sheet. The dots are 5&nbsp;mm apart. Print at 100% scale.</p>
       </div>
 
       <div class="group">
@@ -339,7 +345,7 @@ body.capturing .page.cut { outline: none; }
     firstColor: 0,
     after: "",
     ink: "#1f2a5c",
-    pw: 120, ph: 175, twoUp: true, dots: true, cut: true,
+    pw: 115, ph: 175, b6: true, twoUp: true, dots: true, cut: true,
     example: true,
     entries: [{
       id: uid(), tag: "10 - 5 - M", color: "#e8697f",
@@ -353,6 +359,8 @@ body.capturing .page.cut { outline: none; }
     if (saved && Array.isArray(saved.entries)) {
       // pages saved before the two-per-sheet layout take the new habit-board size
       if (saved.twoUp === undefined) { delete saved.pw; delete saved.ph; }
+      // the notebook changed to B6+ for 2027: move the old standard size over, once
+      if (!saved.b6) { saved.b6 = true; if (+saved.pw === 120 && +saved.ph === 175) saved.pw = 115; }
       st = Object.assign(st, saved);
     }
   } catch (e) { /* storage unavailable */ }
@@ -815,15 +823,21 @@ body.capturing .page.cut { outline: none; }
     st.rotation.forEach((c, i) => { $("rot-" + i).value = c; });
     $("weekend").value = st.weekend;
     $("after").value = st.after;
-    $("pw").value = st.pw; $("ph").value = st.ph; $("ink").value = st.ink;
+    $("pw").value = st.pw; $("ph").value = st.ph; showBook(); $("ink").value = st.ink;
     $("dots").checked = st.dots; $("cut").checked = st.cut; $("twoUp").checked = st.twoUp;
   }
   for (let i = 0; i < 4; i++) $("rot-" + i).oninput = e => { st.rotation[i] = e.target.value; swatchRow(); save(); };
   $("weekend").oninput = e => { st.weekend = e.target.value; save(); };
   $("after").oninput = e => { st.after = e.target.value; save(); };
   $("ink").oninput = e => { st.ink = e.target.value; schedule(); };
-  $("pw").oninput = e => { const v = +e.target.value; if (v >= 80 && v <= 200) { st.pw = v; schedule(); } };
-  $("ph").oninput = e => { const v = +e.target.value; if (v >= 100 && v <= 270) { st.ph = v; schedule(); } };
+  function showBook() { const k = `${st.pw}x${st.ph}`; $("notebook").value = ["115x175", "120x175"].includes(k) ? k : ""; }
+  $("notebook").onchange = e => {
+    if (!e.target.value) return showBook();
+    [st.pw, st.ph] = e.target.value.split("x").map(Number);
+    $("pw").value = st.pw; $("ph").value = st.ph; schedule();
+  };
+  $("pw").oninput = e => { const v = +e.target.value; if (v >= 80 && v <= 200) { st.pw = v; showBook(); schedule(); } };
+  $("ph").oninput = e => { const v = +e.target.value; if (v >= 100 && v <= 270) { st.ph = v; showBook(); schedule(); } };
   $("dots").onchange = e => { st.dots = e.target.checked; render(); };
   $("cut").onchange = e => { st.cut = e.target.checked; render(); };
   $("twoUp").onchange = e => { st.twoUp = e.target.checked; render(); };
