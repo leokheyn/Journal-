@@ -117,6 +117,17 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
 .log-row .dot { width: 14px; height: 14px; border-radius: 3px; box-shadow: inset 0 0 0 1px rgba(0,0,0,.2); }
 .log-row input[type="date"] { width: auto; padding: 3px 6px; font-size: 13px; }
 .log-row .desc { grid-column: 2 / 4; padding: 5px 8px; font-size: 14px; }
+.fold > summary { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 28px; cursor: pointer; list-style: none; }
+.fold > summary::-webkit-details-marker { display: none; }
+.fold > summary::after { content: ""; flex: none; width: 8px; height: 8px; margin-right: 4px; border: solid var(--muted); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.fold[open] > summary::after { transform: rotate(225deg); }
+.fold > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+details.group { display: block; }
+details.group > * + * { margin-top: 12px; }
+.sub { border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; }
+.sub > summary { font-size: 14px; font-weight: 700; }
+.sub[open] { padding-bottom: 10px; }
+.sub > * + * { margin-top: 10px; }
 .todo { margin: 0; padding-left: 18px; font-size: 14px; display: grid; gap: 2px; }
 .hint { margin: 0; font-size: 13px; color: var(--muted); }
 
@@ -167,14 +178,6 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
       </div>
 
       <div class="group">
-        <h2>From your notes</h2>
-        <label for="note" class="note">Paste your iPhone note. Only the checklist lines (<code>- [ ] Gym</code>) are counted, and <code>x2</code> counts twice. The note itself isn't saved.</label>
-        <textarea id="note" rows="5" placeholder="Saturday 10/10&#10;- [ ] Gym&#10;- [ ] Family Outing x2"></textarea>
-        <div class="row"><button class="btn" id="parse" type="button">Count habits</button></div>
-        <p class="note" id="parse-msg" hidden></p>
-      </div>
-
-      <div class="group">
         <h2>Habits this month</h2>
         <div id="habits" style="display:grid;gap:8px"></div>
         <div class="row" style="justify-content:space-between">
@@ -198,12 +201,15 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
 
       <div class="group">
         <h2>Bingo board</h2>
-        <label for="bingo-items" class="note">The 24 squares, one per line. The free space goes in the middle.</label>
-        <textarea id="bingo-items" rows="8"></textarea>
-        <div class="row">
-          <label>Free space <input id="bingo-free" type="text"></label>
-          <label style="flex:0 0 auto">Color <input id="bingo-color" type="color" style="width:40px;height:34px;padding:0"></label>
-        </div>
+        <details class="fold sub">
+          <summary>Edit the squares</summary>
+          <label for="bingo-items" class="note">The 24 squares, one per line. The free space goes in the middle.</label>
+          <textarea id="bingo-items" rows="8"></textarea>
+          <div class="row">
+            <label>Free space <input id="bingo-free" type="text"></label>
+            <label style="flex:0 0 auto">Color <input id="bingo-color" type="color" style="width:40px;height:34px;padding:0"></label>
+          </div>
+        </details>
         <p class="note">Tap a square when you finish it.</p>
         <div class="bingo-grid" id="bingo-grid"></div>
         <p class="note" id="bingo-status"></p>
@@ -218,16 +224,33 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
         <p class="note" id="next-msg" hidden></p>
       </div>
 
-      <div class="group">
-        <h2>Still to do</h2>
+      <details class="group fold">
+        <summary><h2>Still to do</h2></summary>
         <p class="note">Squares you haven't finished, ready to carry over to next month.</p>
         <ul class="todo" id="todo"></ul>
         <div class="actions"><button class="btn" id="copy-todo" type="button">Copy list</button></div>
         <textarea id="todo-text" rows="4" readonly hidden aria-label="Unfinished squares"></textarea>
-      </div>
+      </details>
 
-      <div class="group">
-        <h2>Board</h2>
+      <div class="actions">
+        <button class="btn primary" id="print" type="button">Print</button>
+        <button class="btn" id="pdf" type="button">Save as PDF</button>
+        <button class="btn" id="shuffle" type="button">Shuffle layout</button>
+        <button class="btn" id="resetColors" type="button">Reset colors</button>
+      </div>
+      <p class="hint" id="pdf-msg" role="status" hidden></p>
+      <p class="hint" id="frame-hint" hidden>Printing is turned off in this preview. To print, download <code>habit-tetris.html</code> from your Journal- repo and open it in Chrome, Safari or Edge.</p>
+
+      <details class="group fold">
+        <summary><h2>From your notes</h2></summary>
+        <label for="note" class="note">Paste your iPhone note. Only the checklist lines (<code>- [ ] Gym</code>) are counted, and <code>x2</code> counts twice. The note itself isn't saved.</label>
+        <textarea id="note" rows="5" placeholder="Saturday 10/10&#10;- [ ] Gym&#10;- [ ] Family Outing x2"></textarea>
+        <div class="row"><button class="btn" id="parse" type="button">Count habits</button></div>
+        <p class="note" id="parse-msg" hidden></p>
+      </details>
+
+      <details class="group fold">
+        <summary><h2>Board</h2></summary>
         <div class="row">
           <label>Columns <input id="cols" type="number" min="6" max="20" step="1"></label>
           <label>Square size (mm) <input id="cell" type="number" min="3" max="8" step="0.5"></label>
@@ -243,7 +266,7 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
           <label><input id="cut" type="checkbox"> Dashed cut line</label>
         </div>
         <p class="note">Your journal's dot grid is most likely 5&nbsp;mm. Print at 100% scale (not "fit to page") so the squares line up with the dots.</p>
-      </div>
+      </details>
 
       <div class="group">
         <h2>Save</h2>
@@ -257,16 +280,8 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
           <p class="saved" id="sync-msg" role="status" hidden></p>
         </div>
         <p class="note">Everything saves in this browser on this device. A backup file lets you move it to another device or keep a copy before starting a new month.</p>
+        <p class="note" id="version"></p>
       </div>
-
-      <div class="actions">
-        <button class="btn primary" id="print" type="button">Print</button>
-        <button class="btn" id="pdf" type="button">Save as PDF</button>
-        <button class="btn" id="shuffle" type="button">Shuffle layout</button>
-        <button class="btn" id="resetColors" type="button">Reset colors</button>
-      </div>
-      <p class="hint" id="pdf-msg" role="status" hidden></p>
-      <p class="hint" id="frame-hint" hidden>Printing is turned off in this preview. To print, download <code>habit-tetris.html</code> from your Journal- repo and open it in Chrome, Safari or Edge.</p>
     </section>
 
     <section class="preview" aria-label="Board preview">
@@ -954,6 +969,7 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
   }
 
   // ---------- log ----------
+  const LOG_DAYS = 3; // newest logged days shown; the rest fold away
   const NOTE_HINT = { 0: "Book title", 5: "Where / what", 6: "Movie title" };
   const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
   const dayLabel = d => { const [y, m, dd] = d.split("-").map(Number); return `${WEEKDAYS[new Date(y, m - 1, dd).getDay()]} ${m}/${dd}`; };
@@ -965,12 +981,21 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
   function buildLog() {
     if (!SYNC_URL) return;
     const box = $("log");
-    if (box.contains(document.activeElement)) return; // don't pull the box out from under someone typing
+    if (box.contains(document.activeElement) && document.activeElement.matches("input")) return; // don't pull the box out from under someone typing
     const month = monthKey(), [y, m] = month.split("-").map(Number);
     const first = `${month}-01`, last = `${month}-${String(new Date(y, m, 0).getDate()).padStart(2, "0")}`;
     const days = logDays();
     box.innerHTML = days.length ? "" : `<p class="note">Nothing logged for ${MONTHS[st.month]} yet.</p>`;
-    for (const [day, pieces] of days) {
+    const wasOpen = !!box.querySelector(".earlier[open]");
+    let earlier = null;
+    if (days.length > LOG_DAYS) {
+      earlier = document.createElement("details");
+      earlier.className = "fold sub earlier";
+      earlier.open = wasOpen;
+      const n = days.length - LOG_DAYS;
+      earlier.innerHTML = `<summary>Earlier (${n} ${n === 1 ? "day" : "days"})</summary>`;
+    }
+    for (const [at, [day, pieces]] of days.entries()) {
       const sec = document.createElement("div");
       sec.className = "log-day";
       sec.innerHTML = `<h3>${day ? dayLabel(day) : "Before the log started"}</h3>`;
@@ -989,8 +1014,9 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
         if (desc) desc.addEventListener("change", e => edit({ note: e.target.value }));
         sec.appendChild(row);
       }
-      box.appendChild(sec);
+      (at < LOG_DAYS ? box : earlier).appendChild(sec);
     }
+    if (earlier) box.appendChild(earlier);
   }
   // The log in the same shape as the iPhone note, oldest day first.
   function logAsNote() {
@@ -1366,6 +1392,27 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
   if (framed) { $("print").hidden = true; $("pdf").hidden = true; $("frame-hint").hidden = false; }
 
   syncInputs();
+  // ---------- updates ----------
+  // Phones keep an old copy of the page, most of all the Home Screen app. Ask the site for the
+  // current one (which also refreshes that copy) and reload once if its version is different.
+  const VERSION = "2027-01-01.2";
+  $("version").textContent = `Page version ${VERSION}`;
+  async function checkForUpdate() {
+    if (location.protocol !== "https:" || window.top !== window) return;
+    try {
+      const res = await fetch(location.pathname, { cache: "reload" });
+      if (!res.ok) return;
+      const m = (await res.text()).match(/const VERSION = "([^"]+)"/);
+      if (!m || m[1] === VERSION || sessionStorage.getItem("habit-tetris-tried") === m[1]) return;
+      const el = document.activeElement;
+      if (el && el.matches("input, textarea, select")) return; // never while typing; the next check gets it
+      sessionStorage.setItem("habit-tetris-tried", m[1]);
+      location.reload();
+    } catch (e) { /* offline: keep using this copy */ }
+  }
+  checkForUpdate();
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) checkForUpdate(); });
+
   if (SYNC_URL) { $("sync-now").hidden = false; $("log-group").hidden = false; showMonth(); buildLog(); }
   $("date-order").addEventListener("click", () => run(putInDateOrder));
   $("copy-log").addEventListener("click", () => {
