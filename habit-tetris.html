@@ -697,7 +697,7 @@ details.group > * + * { margin-top: 12px; }
   }
 
   // ---------- bingo ----------
-  const BINGO_COLORS = ["#ce9d3e","#e0457b","#3f9a5a","#7da9d9","#f48fb1","#e2673a","#d6335a","#f47a20","#c0392b","#d38324","#6e332f","#2556b8"]; // Nov bingo: autumn leaves, Dec: royal blue
+  const BINGO_COLORS = ["#fcc862","#e0457b","#3f9a5a","#7da9d9","#f48fb1","#e2673a","#d6335a","#f47a20","#c0392b","#d38324","#6e332f","#2556b8"]; // Nov bingo: autumn leaves, Dec: royal blue
   const OCT_SQUARES = ["Repair AMS Lite","Ship out Film","Shutters in Front Room","Storage Solution in Garage","Record Store Trip","Yield Work for Chris","BI Checkout CapEx","3 Mil Bonding Recipe","Hang McLaren Cars","Start Phil. Book","Waterproof Sconces","Catch up Notebook","Print Workspace Hero","Update Test Floor Layout","Facilities Action Items","Buy Tema B-Day Gift","Assembly Textbooks","EPI Cans Decision","Schedule Sprinkler","Mount Furniture","Assy DB Claude App","Bike Ride","DATAQ Eval","15+ Gym Trip"];
   const CENTER = 12;
   // square i of the 5x5 grid: the center is the free space, the 24 items fill the rest in order
@@ -809,7 +809,7 @@ details.group > * + * { margin-top: 12px; }
       // January 2027 got new colors: swap in the ones that weren't changed by hand
       const oldJan = ["#2e4a8b","#7fb7e6","#3fa7a7","#8f9cc0","#6c5ca8","#2a8fc9","#c4d4ea"];
       if (st.month === 0 && st.habits.every((h, i) => h.color === oldJan[i])) st.habits.forEach((h, i) => { h.color = PALETTES[0][i]; });
-      if (st.month === 0 && st.bingo.color === "#4f7cc4") st.bingo.color = BINGO_COLORS[0];
+      if (st.month === 0 && ["#4f7cc4", "#ce9d3e"].includes(st.bingo.color)) st.bingo.color = BINGO_COLORS[0];
     }
   } catch (e) { /* storage unavailable: start from defaults */ }
   const save = () => saveNow("Saved automatically");
@@ -1604,7 +1604,7 @@ details.group > * + * { margin-top: 12px; }
   // ---------- updates ----------
   // Phones keep an old copy of the page, most of all the Home Screen app. Ask the site for the
   // current one (which also refreshes that copy) and reload once if its version is different.
-  const VERSION = "2027-01-01.4";
+  const VERSION = "2027-01-01.5";
   $("version").textContent = `Page version ${VERSION}`;
   async function checkForUpdate() {
     if (location.protocol !== "https:" || window.top !== window) return;
