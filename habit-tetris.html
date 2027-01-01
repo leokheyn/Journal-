@@ -236,6 +236,7 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
         <div class="checks">
           <label><input id="blank" type="checkbox"> Fill the empty space with blank pieces</label>
           <label><input id="dots" type="checkbox"> Dot grid in empty squares</label>
+          <label><input id="shaded" type="checkbox"> Shaded edges on the pieces</label>
           <label><input id="outline" type="checkbox"> Outlines only (color it in yourself)</label>
           <label><input id="showTitle" type="checkbox"> Month title</label>
           <label><input id="showLegend" type="checkbox"> Habit legend</label>
@@ -535,9 +536,11 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
   }
 
   let clipId = 0;
-  function pieceSvg(cells, ox, oy, c, color, outline) {
+  function pieceSvg(cells, ox, oy, c, color, outline, shaded) {
     const d = outlinePath(cells, ox, oy, c);
     if (outline || !color) return `<path d="${d}" fill="#ffffff" stroke="#1d1d22" stroke-width="${f(c * 0.13)}" stroke-linejoin="round"/>`;
+    // flat color prints crisply; the darker inner edge is under half a millimeter on paper and reads as blur
+    if (!shaded) return `<path d="${d}" fill="${color}" stroke="#1d1d22" stroke-width="${f(c * 0.13)}" stroke-linejoin="round"/>`;
     const id = "p" + (clipId++);
     return `<clipPath id="${id}"><path d="${d}"/></clipPath>` +
       `<path d="${d}" fill="${color}"/>` +
@@ -621,7 +624,7 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
         // Alternate sides like the hand-drawn key: label then piece, then piece then label.
         const right = i % 2 === 0;
         const px = lx + (right ? (keyCols - 1 - pw) * c : 0);
-        s += pieceSvg(p.cells, px, y, c, h.color, st.outline);
+        s += pieceSvg(p.cells, px, y, c, h.color, st.outline, st.shaded);
         // The label is centered in the key space beside its piece.
         const x0 = right ? lx : px + pw * c + c * 0.4, x1 = right ? px - c * 0.4 : bx - c * 0.4;
         const lines = wrapLabel(h.name || "", x1 - x0, fontSize);
@@ -642,7 +645,7 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
     for (const p of pieces) {
       const cells = p.cells.map(([x, y]) => [x, rows - 1 - y]);
       const color = p.habit >= 0 ? st.habits[p.habit].color : null;
-      s += pieceSvg(cells, bx, by, c, color, st.outline);
+      s += pieceSvg(cells, bx, by, c, color, st.outline, st.shaded);
     }
     s += `<rect x="${f(bx)}" y="${f(by)}" width="${f(boardW)}" height="${f(boardH)}" fill="none" stroke="#1d1d22" stroke-width="${f(c * 0.2)}"/>`;
     s += `</svg>`;
@@ -741,7 +744,7 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
   const now = new Date();
   const defaults = () => ({
     month: now.getMonth(), title: "", cols: 16, cell: 5, rows: 30,
-    blank: false, dots: true, outline: false, showTitle: true, showLegend: true, cut: true, seed: 1, example: true,
+    blank: false, dots: true, outline: false, shaded: false, showTitle: true, showLegend: true, cut: true, seed: 1, example: true,
     habits: DEFAULT_NAMES.map((name, i) => ({ name, color: PALETTES[now.getMonth()][i], count: EXAMPLE_COUNTS[i] })),
     bingoOn: true, bingoFill: true,
     bingo: { items: OCT_SQUARES.slice(), free: "33rd B-Day", color: BINGO_COLORS[now.getMonth()], done: Array.from({ length: 25 }, (_, i) => i === CENTER) },
@@ -797,7 +800,7 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
     $("title").value = st.title;
     $("title").placeholder = MONTHS[st.month];
     $("cols").value = st.cols; $("cell").value = st.cell; $("rows").value = st.rows;
-    for (const k of ["blank", "dots", "outline", "showTitle", "showLegend", "cut", "bingoOn", "bingoFill"]) $(k).checked = st[k];
+    for (const k of ["blank", "dots", "shaded", "outline", "showTitle", "showLegend", "cut", "bingoOn", "bingoFill"]) $(k).checked = st[k];
     $("bingo-items").value = st.bingo.items.join("\n");
     $("bingo-free").value = st.bingo.free;
     $("bingo-color").value = st.bingo.color;
@@ -1210,7 +1213,7 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
     if (!isNaN(v)) { st[id] = Math.max(lo, Math.min(hi, v)); schedule(); }
   });
   num("cols", 6, 20); num("cell", 3, 8); num("rows", 4, 60);
-  for (const k of ["blank", "dots", "outline", "showTitle", "showLegend", "cut", "bingoOn", "bingoFill"]) $(k).addEventListener("change", e => { st[k] = e.target.checked; schedule(); });
+  for (const k of ["blank", "dots", "shaded", "outline", "showTitle", "showLegend", "cut", "bingoOn", "bingoFill"]) $(k).addEventListener("change", e => { st[k] = e.target.checked; schedule(); });
   ["cols", "rows"].forEach(id => $(id).addEventListener("input", () => { if (SYNC_URL) repack(); }));
   $("blank").addEventListener("change", () => { if (SYNC_URL) repack(); });
   $("bingo-items").addEventListener("input", e => { st.bingo.items = e.target.value.split(/\r?\n/).map(t => t.trim()).filter(Boolean).slice(0, 24); buildBingo(); schedule(); });
